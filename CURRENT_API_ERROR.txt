@@ -1,0 +1,20 @@
+﻿.....F
+================================== FAILURES ===================================
+E   TypeError: 'numpy.bool' object is not iterable
+
+During handling of the above exception, another exception occurred:
+E   TypeError: vars() argument must have __dict__ attribute
+
+The above exception was the direct cause of the following exception:
+E   ValueError: [TypeError("'numpy.bool' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]
+C:\autonomous-ai-trading\.venv\Lib\site-packages\fastapi\encoders.py:355: ValueError: [TypeError("'numpy.bool' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  C:\autonomous-ai-trading\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_trading_api.py::test_market_regime_endpoint - ValueError: [...
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 5 passed, 1 warning in 1.88s

@@ -20,8 +20,10 @@ if config.config_file_name is not None:
 # target_metadata = mymodel.Base.metadata
 from backend.core.config import get_settings
 from backend.db.base import Base
+from backend.trading_worker import instrument_binding_models
 import backend.db.models
 import backend.paper_trading.persistence_models
+from backend.paper_trading import execution_ledger_models
 
 config.set_main_option(
     "sqlalchemy.url",

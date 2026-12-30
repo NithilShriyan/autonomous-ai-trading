@@ -10,6 +10,10 @@ from sqlalchemy.orm import Session
 from backend.paper_trading.atomic_execution import AtomicPaperExecution
 from backend.paper_trading.market_data_validator import MarketPriceSnapshot
 from backend.paper_trading.safe_execution import SafePaperExecution
+from backend.risk_management.configuration import (
+    configured_risk_settings,
+)
+from backend.risk_management.models import RiskSettings
 
 from backend.paper_trading.persistence_models import (
     PaperAccountRecord,
@@ -43,10 +47,15 @@ class ValidatedStrategyExecution:
         self,
         session_factory: Callable[[], Session] | Session,
         minimum_score: float = 0.0,
+        risk_settings: RiskSettings | None = None,
     ):
         self.session_factory = session_factory
+        self.risk_settings = (
+            risk_settings or configured_risk_settings()
+        )
         self.selector = IntegratedStrategyWorker(
-            minimum_score=minimum_score
+            minimum_score=minimum_score,
+            risk_settings=self.risk_settings,
         )
 
     def _session_context(self):
@@ -103,7 +112,8 @@ class ValidatedStrategyExecution:
             available_cash = Decimal(str(account.cash))
 
             daily_pnl = AtomicPaperExecution(
-                session
+                session,
+                risk_settings=self.risk_settings,
             ).get_daily_realized_pnl(account_id)
 
         # 2. Select strategy.
@@ -167,7 +177,10 @@ class ValidatedStrategyExecution:
 
         try:
             with self._session_context() as session:
-                order = SafePaperExecution(session).buy(
+                order = SafePaperExecution(
+                    session,
+                    risk_settings=self.risk_settings,
+                ).buy(
                     account_id=account_id,
                     order_id=order_id,
                     symbol=symbol,

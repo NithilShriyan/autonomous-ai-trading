@@ -19,6 +19,7 @@ from backend.paper_trading.atomic_execution import (
 from backend.paper_trading.safety_lock import (
     PaperTradingSafetyLock,
 )
+from backend.risk_management.models import RiskSettings
 
 
 # ---------------------------------------------------------
@@ -224,3 +225,31 @@ def test_failed_order_does_not_change_cash(database_engine):
 
         # Cash must remain unchanged after rejection.
         assert account.cash == initial_cash
+
+
+def test_atomic_buy_uses_injected_risk_settings(database_engine):
+    with Session(database_engine) as session:
+        account = PaperTradingRepository(session).create_account()
+        unlock_account(session, account.id)
+        service = AtomicPaperExecution(
+            session,
+            risk_settings=RiskSettings(
+                risk_per_trade_pct=Decimal("0.01"),
+                max_daily_loss_pct=Decimal("2"),
+                max_exposure_pct=Decimal("100"),
+                max_open_positions=1,
+                max_trade_value=Decimal("5000"),
+            ),
+        )
+
+        with pytest.raises(
+            AtomicExecutionError,
+            match="INSUFFICIENT_RISK_BUDGET_OR_FUNDS",
+        ):
+            service.buy(
+                account.id,
+                "ATOMIC-CONFIGURED-RISK-001",
+                "NSE_TEST",
+                Decimal("200"),
+                Decimal("195"),
+            )

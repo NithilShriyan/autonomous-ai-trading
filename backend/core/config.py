@@ -18,15 +18,49 @@ class Settings(BaseSettings):
     trading_mode: Literal["PAPER", "LIVE"] = "PAPER"
 
     live_trading_enabled: bool = False
+    app_admin_token: str | None = None
 
-    initial_capital: float = Field(default=5000, gt=0)
+    upstox_client_id: str | None = None
+    upstox_client_secret: str | None = None
+    upstox_redirect_uri: str = (
+        "http://localhost:8000/api/upstox/callback"
+    )
+    angelone_api_key: str | None = None
+    angelone_client_local_ip: str | None = None
+    angelone_client_public_ip: str | None = None
+    angelone_mac_address: str | None = None
+    app_frontend_url: str = "http://localhost:5173"
+    max_live_order_value: float = Field(
+        default=5000,
+        gt=0,
+        allow_inf_nan=False,
+    )
+
+    initial_capital: float = Field(
+        default=5000,
+        gt=0,
+        allow_inf_nan=False,
+    )
 
     risk_per_trade_percent: float = Field(
-        default=0.5, gt=0, le=100
+        default=0.5,
+        gt=0,
+        le=100,
+        allow_inf_nan=False,
     )
 
     max_daily_loss_percent: float = Field(
-        default=2.0, gt=0, le=100
+        default=2.0,
+        gt=0,
+        le=100,
+        allow_inf_nan=False,
+    )
+
+    max_exposure_percent: float = Field(
+        default=100.0,
+        gt=0,
+        le=100,
+        allow_inf_nan=False,
     )
 
     max_open_positions: int = Field(default=1, ge=1)
@@ -42,15 +76,14 @@ class Settings(BaseSettings):
     )
 
     @model_validator(mode="after")
-    def block_live_trading(self):
-        if self.trading_mode == "LIVE":
+    def validate_live_trading(self):
+        if self.trading_mode == "LIVE" and not self.live_trading_enabled:
             raise ValueError(
-                "Live trading is not implemented or authorized."
+                "LIVE mode requires LIVE_TRADING_ENABLED=true."
             )
-
-        if self.live_trading_enabled:
+        if self.live_trading_enabled and self.trading_mode != "LIVE":
             raise ValueError(
-                "Live trading cannot be enabled in this build."
+                "LIVE_TRADING_ENABLED requires TRADING_MODE=LIVE."
             )
 
         return self

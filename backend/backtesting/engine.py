@@ -41,9 +41,18 @@ class BacktestingEngine:
         self,
         strategy: StrategyDefinition,
         market_data: pd.DataFrame,
+        start_index: int = 1,
     ) -> BacktestReport:
 
+        if start_index < 1 or start_index >= len(market_data):
+            raise ValueError("Invalid backtest start index.")
+
         data = self.indicators.calculate_all(market_data)
+        session_dates = (
+            pd.to_datetime(data["timestamp"], utc=True)
+            .dt.tz_convert("Asia/Kolkata")
+            .dt.date
+        )
 
         cash = self.initial_capital
         quantity = 0
@@ -58,7 +67,10 @@ class BacktestingEngine:
             final_equity=self.initial_capital,
         )
 
-        for i in range(1, len(data)):
+        if start_index > 1:
+            report.equity_curve.append(self.initial_capital)
+
+        for i in range(start_index, len(data)):
             previous_index = i - 1
             current = data.iloc[i]
 
@@ -74,9 +86,16 @@ class BacktestingEngine:
             low_price = float(current["low"])
             close_price = float(current["close"])
 
+            exit_price = None
+            exit_reason = None
+
             if quantity == 0 and signal == SignalType.BUY:
+                fill_price = self.costs.apply_slippage(
+                    open_price,
+                    "BUY",
+                )
                 stop_distance = (
-                    open_price
+                    fill_price
                     * strategy.risk.stop_loss_percent
                     / 100
                 )
@@ -88,7 +107,7 @@ class BacktestingEngine:
                 )
 
                 affordable_quantity = math.floor(
-                    cash / open_price
+                    cash / fill_price
                 )
 
                 quantity = min(
@@ -97,7 +116,7 @@ class BacktestingEngine:
                 )
 
                 if quantity > 0:
-                    entry_price = open_price
+                    entry_price = fill_price
                     entry_time = current["timestamp"]
 
                     stop_loss = (
@@ -116,9 +135,6 @@ class BacktestingEngine:
                     cash -= quantity * entry_price
 
             elif quantity > 0:
-                exit_price = None
-                exit_reason = None
-
                 if low_price <= stop_loss:
                     exit_price = stop_loss
                     exit_reason = "STOP_LOSS"
@@ -131,38 +147,50 @@ class BacktestingEngine:
                     exit_price = open_price
                     exit_reason = "STRATEGY_EXIT"
 
-                if exit_price is not None:
-                    buy_value = quantity * entry_price
-                    sell_value = quantity * exit_price
+            is_session_end = (
+                i == len(data) - 1
+                or session_dates.iloc[i + 1] != session_dates.iloc[i]
+            )
+            if quantity > 0 and is_session_end and exit_price is None:
+                exit_price = close_price
+                exit_reason = "END_OF_DAY"
 
-                    trading_costs = self.costs.calculate(
-                        buy_value,
-                        sell_value,
+            if quantity > 0 and exit_price is not None:
+                exit_price = self.costs.apply_slippage(
+                    exit_price,
+                    "SELL",
+                )
+                buy_value = quantity * entry_price
+                sell_value = quantity * exit_price
+
+                trading_costs = self.costs.calculate(
+                    buy_value,
+                    sell_value,
+                )
+
+                gross_pnl = (
+                    exit_price - entry_price
+                ) * quantity
+
+                net_pnl = gross_pnl - trading_costs
+
+                cash += sell_value - trading_costs
+
+                report.trades.append(
+                    BacktestTrade(
+                        entry_time=entry_time,
+                        exit_time=current["timestamp"],
+                        entry_price=entry_price,
+                        exit_price=exit_price,
+                        quantity=quantity,
+                        gross_pnl=gross_pnl,
+                        trading_costs=trading_costs,
+                        net_pnl=net_pnl,
+                        exit_reason=exit_reason,
                     )
+                )
 
-                    gross_pnl = (
-                        exit_price - entry_price
-                    ) * quantity
-
-                    net_pnl = gross_pnl - trading_costs
-
-                    cash += sell_value - trading_costs
-
-                    report.trades.append(
-                        BacktestTrade(
-                            entry_time=entry_time,
-                            exit_time=current["timestamp"],
-                            entry_price=entry_price,
-                            exit_price=exit_price,
-                            quantity=quantity,
-                            gross_pnl=gross_pnl,
-                            trading_costs=trading_costs,
-                            net_pnl=net_pnl,
-                            exit_reason=exit_reason,
-                        )
-                    )
-
-                    quantity = 0
+                quantity = 0
 
             equity = cash + quantity * close_price
             report.equity_curve.append(equity)

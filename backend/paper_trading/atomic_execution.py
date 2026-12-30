@@ -20,7 +20,10 @@ from backend.paper_trading.execution_ledger_models import (
 )
 
 from backend.risk_management.engine import RiskManagementEngine
-from backend.risk_management.models import TradeRequest
+from backend.risk_management.models import RiskSettings, TradeRequest
+from backend.risk_management.configuration import (
+    configured_risk_settings,
+)
 
 
 class AtomicExecutionError(Exception):
@@ -49,10 +52,14 @@ class AtomicPaperExecution:
         self,
         session: Session,
         externally_managed: bool = False,
+        risk_settings: RiskSettings | None = None,
     ):
         self.session = session
         self.costs = TradingCostCalculator()
         self.externally_managed = externally_managed
+        self.risk_engine = RiskManagementEngine(
+            risk_settings or configured_risk_settings()
+        )
 
     def get_daily_realized_pnl(
         self,
@@ -202,8 +209,7 @@ class AtomicPaperExecution:
                 ).all()
             )
 
-            # Enforce one-position policy.
-            if positions:
+            if len(positions) >= self.risk_engine.settings.max_open_positions:
                 raise AtomicExecutionError(
                     "OPEN_POSITION_LIMIT_REACHED"
                 )
@@ -216,7 +222,14 @@ class AtomicPaperExecution:
                     "INSUFFICIENT_ACCOUNT_CASH"
                 )
 
-            exposure = Decimal("0")
+            exposure = sum(
+                (
+                    Decimal(str(position.entry_price))
+                    * position.quantity
+                    for position in positions
+                ),
+                Decimal("0"),
+            )
             equity = cash + exposure
 
             # 7. Daily realized P&L.
@@ -233,14 +246,12 @@ class AtomicPaperExecution:
                 available_cash=cash,
                 account_equity=equity,
                 daily_realized_pnl=daily_pnl,
-                open_positions=0,
+                open_positions=len(positions),
                 current_exposure=exposure,
             )
 
             # 9. Independent risk validation.
-            decision = RiskManagementEngine().evaluate(
-                request
-            )
+            decision = self.risk_engine.evaluate(request)
 
             if not decision.approved:
                 raise AtomicExecutionError(

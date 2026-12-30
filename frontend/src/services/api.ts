@@ -4,6 +4,12 @@ export interface Account {
   cash: string;
   open_positions: number;
   closed_trades: number;
+  position_book_value: string;
+  realized_pnl: string;
+  daily_realized_pnl: string;
+  emergency_stopped: boolean;
+  safety_locked: boolean;
+  safety_lock_reason: string;
 }
 
 export interface Position {
@@ -19,6 +25,10 @@ export interface Trade {
   entry_price: string;
   exit_price: string;
   net_pnl: string;
+  gross_pnl: string;
+  entry_cost: string;
+  exit_cost: string;
+  closed_at: string;
   exit_reason: string;
 }
 
@@ -36,10 +46,143 @@ export interface GeneratedStrategy {
   name: string;
   version: number;
   trading_style: string;
-  entry_rules: unknown;
-  exit_rules: unknown;
-  risk: unknown;
+  entry_rules: StrategyRuleGroup;
+  exit_rules: StrategyRuleGroup;
+  risk: {
+    stop_loss_percent: number;
+    take_profit_percent: number;
+    trailing_stop_percent?: number | null;
+  };
   parameters: Record<string, number>;
+}
+
+export interface StrategyRuleGroup {
+  operator: string;
+  conditions: {
+    left: string;
+    operator: string;
+    right: string | number;
+  }[];
+}
+
+export interface BacktestMetrics {
+  net_profit: number;
+  total_return: number;
+  win_rate: number;
+  profit_factor: number | null;
+  max_drawdown: number;
+  sharpe_ratio_unannualized: number | null;
+  average_profit: number;
+  average_loss: number;
+  number_of_trades: number;
+  expectancy: number;
+  total_trading_costs: number;
+}
+
+export interface RankedResearchCandidate {
+  strategy_name: string;
+  score: number;
+  eligible: boolean;
+  reason: string;
+  metrics: BacktestMetrics;
+}
+
+export interface StrategyResearchResult {
+  research_run_id: string;
+  data_source: string;
+  symbol: string;
+  instrument_key: string;
+  timeframe: string;
+  candles_count: number;
+  candidate_count: number;
+  selection_method: string;
+  training_range: {
+    start: string;
+    end: string;
+    candles: number;
+  };
+  holdout_range: {
+    start: string;
+    end: string;
+    candles: number;
+  };
+  selected_strategy: {
+    definition: GeneratedStrategy;
+    training_score: number;
+    training_eligible: boolean;
+    training_reason: string;
+    training_metrics: BacktestMetrics;
+    holdout_score: number;
+    holdout_eligible: boolean;
+    holdout_reason: string;
+    holdout_metrics: BacktestMetrics;
+    optimization: {
+      attempted: boolean;
+      reason: string;
+      trials: number;
+      validation_eligible: boolean;
+      validation_score?: number;
+      validation_metrics?: BacktestMetrics;
+      best_parameters?: Record<string, number>;
+    };
+    holdout_equity_curve: number[];
+  };
+  training_alternatives: RankedResearchCandidate[];
+  disclaimer: string;
+}
+
+export interface UpstoxStatus {
+  configured: boolean;
+  connected: boolean;
+  live_orders_enabled: boolean;
+  live_trading_enabled: boolean;
+  admin_token_configured: boolean;
+}
+
+export interface AngelOneStatus {
+  configured: boolean;
+  connected: boolean;
+  live_orders_enabled: false;
+}
+
+export interface AngelOneProfile {
+  client_code: string;
+  exchanges: string[];
+  source: "ANGELONE_SMARTAPI";
+  live_orders_enabled: false;
+}
+
+export interface UpstoxFunds {
+  source: "UPSTOX_REAL_ACCOUNT";
+  available_to_trade: string;
+  cash_available_to_trade: string;
+  pledge_available_to_trade: string;
+  fetched_at: string;
+}
+
+export interface LiveOrderReview {
+  approval_id: string;
+  symbol: string;
+  instrument_key: string;
+  side: "BUY" | "SELL";
+  quantity: number;
+  order_type: "LIMIT";
+  product: "I";
+  validity: "DAY";
+  limit_price: string;
+  quote_price: string;
+  quote_timestamp: string;
+  notional_value: string;
+  status: string;
+  created_at: string;
+  expires_at: string;
+  upstox_order_id: string | null;
+  broker_status: string | null;
+  filled_quantity: number;
+  pending_quantity: number;
+  average_price: string | null;
+  status_message: string | null;
+  error_code: string | null;
 }
 
 async function request<T>(
@@ -49,12 +192,28 @@ async function request<T>(
   const response = await fetch(endpoint, options);
 
   if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const error = (await response.json()) as { detail?: string };
+      if (error.detail) detail = error.detail;
+    } catch {
+      // Keep the HTTP status when the server does not return JSON.
+    }
     throw new Error(
-      `API request failed: ${response.status} ${response.statusText}`
+      `API request failed: ${detail}`
     );
   }
 
   return (await response.json()) as T;
+}
+
+function adminOptions(token: string, options?: RequestInit): RequestInit {
+  const headers = new Headers(options?.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  return {
+    ...options,
+    headers,
+  };
 }
 
 export const tradingApi = {
@@ -72,6 +231,27 @@ export const tradingApi = {
       `/api/strategies/generate?count=${count}`
     ),
 
+  researchStrategies: (
+    token: string,
+    research: {
+      symbol: string;
+      instrument_key: string;
+      timeframe: "5m" | "15m" | "1h" | "1d";
+      start_date: string;
+      end_date: string;
+      candidate_count: number;
+      optimization_trials?: number;
+    }
+  ): Promise<StrategyResearchResult> =>
+    request<StrategyResearchResult>(
+      "/api/research/strategies",
+      adminOptions(token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(research),
+      })
+    ),
+
   regime: (instrument: string): Promise<MarketRegime> =>
     request<MarketRegime>("/api/market-regime", {
       method: "POST",
@@ -83,4 +263,115 @@ export const tradingApi = {
         timeframe: "5m",
       }),
     }),
+
+  upstoxStatus: (): Promise<UpstoxStatus> =>
+    request<UpstoxStatus>("/api/upstox/status"),
+
+  connectUpstox: (token: string): Promise<{ authorization_url: string }> =>
+    request<{ authorization_url: string }>(
+      "/api/upstox/connect",
+      adminOptions(token)
+    ),
+
+  disconnectUpstox: (token: string): Promise<{ connected: boolean }> =>
+    request<{ connected: boolean }>(
+      "/api/upstox/disconnect",
+      adminOptions(token, { method: "POST" })
+    ),
+
+  upstoxProfile: (
+    token: string
+  ): Promise<{
+    user_name: string | null;
+    is_active: boolean | null;
+    exchanges: string[];
+    products: string[];
+    order_types: string[];
+  }> =>
+    request("/api/upstox/profile", adminOptions(token)),
+
+  upstoxFunds: (token: string): Promise<UpstoxFunds> =>
+    request<UpstoxFunds>("/api/upstox/funds", adminOptions(token)),
+
+  previewUpstoxOrder: (
+    token: string,
+    order: {
+      symbol: string;
+      instrument_key: string;
+      side: "BUY" | "SELL";
+      quantity: number;
+      limit_price?: string;
+    }
+  ): Promise<LiveOrderReview> =>
+    request<LiveOrderReview>(
+      "/api/upstox/orders/preview",
+      adminOptions(token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(order),
+      })
+    ),
+
+  placeReviewedUpstoxOrder: (
+    token: string,
+    approvalId: string
+  ): Promise<LiveOrderReview> =>
+    request<LiveOrderReview>(
+      `/api/upstox/orders/${approvalId}/place`,
+      adminOptions(token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      })
+    ),
+
+  cancelUpstoxOrderReview: (
+    token: string,
+    approvalId: string
+  ): Promise<LiveOrderReview> =>
+    request<LiveOrderReview>(
+      `/api/upstox/orders/${approvalId}/cancel`,
+      adminOptions(token, { method: "POST" })
+    ),
+
+  refreshUpstoxOrderStatus: (
+    token: string,
+    approvalId: string
+  ): Promise<LiveOrderReview> =>
+    request<LiveOrderReview>(
+      `/api/upstox/orders/${approvalId}/status`,
+      adminOptions(token)
+    ),
+
+  upstoxOrders: (token: string): Promise<LiveOrderReview[]> =>
+    request<LiveOrderReview[]>(
+      "/api/upstox/orders",
+      adminOptions(token)
+    ),
+
+  angelOneStatus: (): Promise<AngelOneStatus> =>
+    request<AngelOneStatus>("/api/angelone/status"),
+
+  connectAngelOne: (
+    token: string,
+    credentials: { client_code: string; pin: string; totp: string }
+  ): Promise<{ connected: true; live_orders_enabled: false }> =>
+    request("/api/angelone/connect", adminOptions(token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(credentials),
+    })),
+
+  angelOneProfile: (token: string): Promise<AngelOneProfile> =>
+    request<AngelOneProfile>(
+      "/api/angelone/profile",
+      adminOptions(token)
+    ),
+
+  disconnectAngelOne: (
+    token: string
+  ): Promise<{ connected: false }> =>
+    request("/api/angelone/disconnect", adminOptions(token, {
+      method: "POST",
+    })),
 };

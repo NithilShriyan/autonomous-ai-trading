@@ -52,6 +52,12 @@ class PersistedResearchValidator:
         if version is None:
             return reject("STRATEGY_VERSION_NOT_FOUND")
 
+        if (
+            not isinstance(version.parameters, dict)
+            or version.parameters.get("execution_authorized") is not True
+        ):
+            return reject("STRATEGY_EXECUTION_NOT_AUTHORIZED")
+
         experiments = list(
             self.session.scalars(
                 select(StrategyExperiment).where(
@@ -89,15 +95,19 @@ class PersistedResearchValidator:
             return reject("NO_BACKTEST_RESULTS")
 
         out_of_sample_results = [
-            backtest
+            (experiment, backtest)
             for experiment, backtest in results
-            if experiment.experiment_type == "OUT_OF_SAMPLE"
+            if (
+                experiment.experiment_type == "OUT_OF_SAMPLE"
+                and isinstance(experiment.metrics, dict)
+                and experiment.metrics.get("eligible") is True
+            )
         ]
 
         if not out_of_sample_results:
             return reject("NO_OUT_OF_SAMPLE_VALIDATION")
 
-        for result in out_of_sample_results:
+        for _, result in out_of_sample_results:
 
             if result.total_trades < 10:
                 continue
@@ -105,7 +115,7 @@ class PersistedResearchValidator:
             if not isfinite(result.max_drawdown):
                 continue
 
-            if result.max_drawdown > 20:
+            if result.max_drawdown > 0.20:
                 continue
 
             if (

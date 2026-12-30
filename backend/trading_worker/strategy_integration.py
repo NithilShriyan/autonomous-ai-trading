@@ -3,6 +3,10 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from backend.risk_management.engine import RiskManagementEngine
+from backend.risk_management.models import RiskSettings
+from backend.risk_management.configuration import (
+    configured_risk_settings,
+)
 from backend.strategy_selection.selector import AutonomousStrategySelector
 from backend.strategy_selection.models import StrategyCandidate
 
@@ -25,8 +29,15 @@ class IntegratedStrategyWorker:
     PAPER ONLY.
     """
 
-    def __init__(self, minimum_score: float = 0.0):
+    def __init__(
+        self,
+        minimum_score: float = 0.0,
+        risk_settings: RiskSettings | None = None,
+    ):
         self.minimum_score = minimum_score
+        self.risk_settings = (
+            risk_settings or configured_risk_settings()
+        )
 
     def run_once(
         self,
@@ -40,7 +51,7 @@ class IntegratedStrategyWorker:
     ) -> IntegratedStrategyResult:
 
         selector = AutonomousStrategySelector(
-            risk_engine=RiskManagementEngine(),
+            risk_engine=RiskManagementEngine(self.risk_settings),
             minimum_score=self.minimum_score,
         )
 

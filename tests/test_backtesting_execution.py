@@ -5,7 +5,17 @@ from backend.backtesting.engine import BacktestingEngine
 from backend.backtesting.models import BacktestReport
 from backend.backtesting.metrics import calculate_metrics
 from backend.discovery.generator import AutonomousStrategyGenerator
-from backend.strategies.rules import TradingStyle
+from backend.strategies.rules import (
+    ComparisonOperator,
+    LogicalOperator,
+    TradingStyle,
+)
+from backend.strategies.schema import (
+    RiskParameters,
+    RuleCondition,
+    RuleGroup,
+    StrategyDefinition,
+)
 
 
 def make_data(count=300):
@@ -136,4 +146,106 @@ def test_metrics_reconcile():
 
     assert metrics["net_profit"] == pytest.approx(
         report.final_equity - report.initial_capital
+    )
+
+
+def test_holdout_backtest_uses_prior_candles_only_for_indicator_warmup():
+    always_true = RuleGroup(
+        operator=LogicalOperator.AND,
+        conditions=[
+            RuleCondition(
+                left="close",
+                operator=ComparisonOperator.GREATER_THAN,
+                right=0,
+            )
+        ],
+    )
+    exit_after_entry = RuleGroup(
+        operator=LogicalOperator.AND,
+        conditions=[
+            RuleCondition(
+                left="close",
+                operator=ComparisonOperator.GREATER_THAN,
+                right=122,
+            )
+        ],
+    )
+    strategy = StrategyDefinition(
+        name="Holdout test strategy",
+        trading_style=TradingStyle.SWING,
+        entry_rules=always_true,
+        exit_rules=exit_after_entry,
+        risk=RiskParameters(
+            stop_loss_percent=20,
+            take_profit_percent=50,
+        ),
+    )
+    data = make_data()
+    split_index = 200
+
+    report = BacktestingEngine().run(
+        strategy,
+        data,
+        start_index=split_index,
+    )
+
+    assert len(report.trades) == 1
+    assert report.trades[0].entry_time == data.iloc[split_index]["timestamp"]
+    assert report.equity_curve[0] == report.initial_capital
+
+
+def test_backtest_applies_slippage_and_squares_off_each_session():
+    always_true = RuleGroup(
+        operator=LogicalOperator.AND,
+        conditions=[
+            RuleCondition(
+                left="close",
+                operator=ComparisonOperator.GREATER_THAN,
+                right=0,
+            )
+        ],
+    )
+    never_true = RuleGroup(
+        operator=LogicalOperator.AND,
+        conditions=[
+            RuleCondition(
+                left="close",
+                operator=ComparisonOperator.LESS_THAN,
+                right=0,
+            )
+        ],
+    )
+    strategy = StrategyDefinition(
+        name="Intraday square-off test",
+        trading_style=TradingStyle.INTRADAY,
+        entry_rules=always_true,
+        exit_rules=never_true,
+        risk=RiskParameters(
+            stop_loss_percent=20,
+            take_profit_percent=50,
+        ),
+    )
+    data = make_data()
+
+    report = BacktestingEngine().run(strategy, data)
+
+    assert len(report.trades) == 2
+    for trade in report.trades:
+        assert trade.exit_reason == "END_OF_DAY"
+        assert trade.entry_price > data.loc[
+            data["timestamp"] == trade.entry_time, "open"
+        ].iloc[0]
+        assert trade.exit_price < data.loc[
+            data["timestamp"] == trade.exit_time, "close"
+        ].iloc[0]
+        assert trade.trading_costs > 0
+        assert trade.net_pnl == pytest.approx(
+            trade.gross_pnl - trade.trading_costs
+        )
+        assert (
+            pd.Timestamp(trade.entry_time).tz_convert("Asia/Kolkata").date()
+            == pd.Timestamp(trade.exit_time).tz_convert("Asia/Kolkata").date()
+        )
+    assert report.final_equity == pytest.approx(
+        report.initial_capital + sum(trade.net_pnl for trade in report.trades)
     )

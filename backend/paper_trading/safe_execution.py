@@ -20,6 +20,10 @@ from backend.paper_trading.market_data_validator import (
     MarketPriceSnapshot,
     MarketDataValidationError,
 )
+from backend.risk_management.configuration import (
+    configured_risk_settings,
+)
+from backend.risk_management.models import RiskSettings
 
 
 class SafeExecutionError(Exception):
@@ -44,10 +48,14 @@ class SafePaperExecution:
         self,
         session: Session,
         market_validator: MarketDataValidator | None = None,
+        risk_settings: RiskSettings | None = None,
     ):
         self.session = session
         self.market_validator = (
             market_validator or MarketDataValidator()
+        )
+        self.risk_settings = (
+            risk_settings or configured_risk_settings()
         )
 
     def _begin(self):
@@ -167,6 +175,7 @@ class SafePaperExecution:
             order = AtomicPaperExecution(
                 self.session,
                 externally_managed=True,
+                risk_settings=self.risk_settings,
             ).buy(
                 account_id=account_id,
                 order_id=order_id,

@@ -5,16 +5,20 @@ import {
   type Account,
   type Position,
   type Trade,
-  type GeneratedStrategy,
   type MarketRegime,
 } from "./services/api";
+import ResearchPanel from "./ResearchPanel";
+import UpstoxPanel from "./UpstoxPanel";
+import AngelOnePanel from "./AngelOnePanel";
 
 type DashboardPage =
   | "dashboard"
   | "strategies"
   | "positions"
   | "trades"
-  | "market";
+  | "market"
+  | "upstox"
+  | "angelone";
 
 export default function App() {
   const [page, setPage] = useState<DashboardPage>("dashboard");
@@ -22,7 +26,6 @@ export default function App() {
   const [account, setAccount] = useState<Account | null>(null);
   const [positions, setPositions] = useState<Position[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
-  const [strategies, setStrategies] = useState<GeneratedStrategy[]>([]);
   const [regime, setRegime] = useState<MarketRegime | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
@@ -61,21 +64,6 @@ export default function App() {
     }
   }
 
-  async function generateStrategies(): Promise<void> {
-    setError("");
-
-    try {
-      const result = await tradingApi.strategies(5);
-      setStrategies(result);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Strategy generation failed."
-      );
-    }
-  }
-
   async function analyzeMarket(): Promise<void> {
     setError("");
 
@@ -95,20 +83,17 @@ export default function App() {
     void loadDashboard();
   }, []);
 
-  const totalPnL = trades.reduce(
-    (sum, trade) => sum + Number(trade.net_pnl),
-    0
-  );
-
   const navigation: {
     id: DashboardPage;
     label: string;
   }[] = [
     { id: "dashboard", label: "Dashboard" },
-    { id: "strategies", label: "Strategy Discovery" },
+    { id: "strategies", label: "Strategy Research" },
     { id: "positions", label: "Paper Positions" },
     { id: "trades", label: "Trade History" },
     { id: "market", label: "Market Regime" },
+    { id: "upstox", label: "Upstox" },
+    { id: "angelone", label: "Angel One" },
   ];
 
   return (
@@ -148,7 +133,7 @@ export default function App() {
             </h2>
 
             <p className="mt-2 text-sm text-slate-400">
-              NSE Cash Equities | Upstox integration pending
+              NSE cash equities | Paper trading with broker account connections
             </p>
           </div>
 
@@ -164,6 +149,12 @@ export default function App() {
           >
             {error}
           </div>
+        )}
+
+        {page === "upstox" && <UpstoxPanel />}
+        {page === "angelone" && <AngelOnePanel />}
+        {page === "strategies" && (
+          <ResearchPanel onOpenUpstox={() => setPage("upstox")} />
         )}
 
         {loading && (
@@ -186,7 +177,11 @@ export default function App() {
 
               <MetricCard
                 title="Realized P&L"
-                value={account ? formatMoney(totalPnL) : "Unavailable"}
+                value={
+                  account
+                    ? formatMoney(account.realized_pnl)
+                    : "Unavailable"
+                }
               />
 
               <MetricCard
@@ -207,9 +202,32 @@ export default function App() {
 
               <div className="mt-5 space-y-3 text-slate-300">
                 <p>Market: NSE Cash Equities</p>
-                <p>Broker: Upstox (not connected)</p>
+                <p>Broker connections: Upstox and Angel One SmartAPI</p>
                 <p>Execution Mode: PAPER</p>
                 <p>Live Trading: Disabled</p>
+                <p>
+                  Estimated Equity (positions at entry):{" "}
+                  {account
+                    ? formatMoney(
+                        Number(account.cash) +
+                          Number(account.position_book_value)
+                      )
+                    : "Unavailable"}
+                </p>
+                <p>
+                  Daily Realized P&amp;L:{" "}
+                  {account
+                    ? formatMoney(account.daily_realized_pnl)
+                    : "Unavailable"}
+                </p>
+                <p>
+                  Safety:{" "}
+                  {account?.emergency_stopped
+                    ? "Emergency stopped"
+                    : account?.safety_locked
+                      ? `Locked (${account.safety_lock_reason})`
+                      : "Unlocked"}
+                </p>
                 <p>
                   Initial Capital:{" "}
                   {account
@@ -227,52 +245,6 @@ export default function App() {
               </button>
             </section>
           </>
-        )}
-
-        {page === "strategies" && (
-          <section className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-            <h3 className="text-xl font-semibold">
-              Autonomous Strategy Discovery
-            </h3>
-
-            <p className="mt-3 text-slate-400">
-              Generate research candidates automatically using
-              technical indicator combinations.
-            </p>
-
-            <button
-              type="button"
-              onClick={() => void generateStrategies()}
-              className="mt-6 rounded-lg bg-cyan-600 px-5 py-3 hover:bg-cyan-500"
-            >
-              Generate Strategies
-            </button>
-
-            <div className="mt-6 space-y-4">
-              {strategies.map((strategy, index) => (
-                <div
-                  key={`${strategy.name}-${index}`}
-                  className="rounded-lg border border-slate-700 bg-slate-800 p-4"
-                >
-                  <h4 className="font-semibold text-cyan-300">
-                    {strategy.name}
-                  </h4>
-
-                  <p className="mt-2 text-sm">
-                    Trading Style: {strategy.trading_style}
-                  </p>
-
-                  <p className="text-sm">
-                    Version: {strategy.version}
-                  </p>
-
-                  <p className="mt-2 text-xs text-amber-300">
-                    Research candidate only. Not validated for trading.
-                  </p>
-                </div>
-              ))}
-            </div>
-          </section>
         )}
 
         {page === "positions" && (

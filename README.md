@@ -78,22 +78,30 @@ committed.
 
 ## Angel One SmartAPI connection
 
-- The dashboard supports Angel One SmartAPI login and profile checks in
-  addition to the existing Upstox connection. Configure `ANGELONE_API_KEY`,
-  `ANGELONE_CLIENT_LOCAL_IP`, `ANGELONE_CLIENT_PUBLIC_IP`, and
-  `ANGELONE_MAC_ADDRESS` in the backend environment.
-- Enter the client code, trading PIN, and current six-digit TOTP in the
-  dashboard. The PIN and TOTP are sent to the backend only for login; session
-  tokens stay in server memory, expire using the broker JWT expiry, and are
-  cleared on restart or disconnect.
-- This connector is read-only: it exposes connection and account-profile
-  checks, not order placement, order cancellation, funds, or positions. It has
-  not been verified against a real Angel One account. Do not treat connection
-  success as trading approval.
+- The dashboard supports Angel One SmartAPI login/profile plus protected
+  read-only funds, positions, order-book, quote, instrument-search, and candle
+  endpoints. Configure `ANGELONE_API_KEY`, client network identity, and
+  `APP_ADMIN_TOKEN` in the backend environment.
+- Login can use a browser-entered PIN and current six-digit TOTP, or the
+  optional server-side `ANGELONE_CLIENT_CODE`, `ANGELONE_PIN`, and
+  `ANGELONE_TOTP_SECRET` values. Server-side secrets must remain in a private
+  `.env` or secret store; no credential value belongs in source control.
+  Session tokens are kept in process memory only and cleared on restart or
+  disconnect.
+- `live_strategy.json` is a disabled, unvalidated EMA/RSI example. Its
+  deterministic signal evaluator rejects incomplete or out-of-order candles;
+  no broker-order execution loop currently consumes its signals.
+- Angel One order placement/cancellation, broker-held stop orders, automated
+  square-off, and live-worker crash recovery are not implemented. The
+  connector has not been verified against a real Angel One account. Do not
+  treat a successful connection or example signal as trading approval.
 - Broker APIs are not interchangeable. Each additional provider requires its
   own documented adapter, instrument mapping, order and reconciliation
   behavior, and account testing. This application does not support an
   arbitrary broker merely by changing `BROKER`.
+
+See [LIVE_TRADING.md](LIVE_TRADING.md) for the current readiness boundary and
+Oracle Always Free hosting caveats.
 
 ## Docker deployment
 

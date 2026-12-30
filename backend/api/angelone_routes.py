@@ -1,6 +1,13 @@
 import secrets
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+)
 from pydantic import BaseModel, Field, SecretStr, ValidationError, model_validator
 
 from backend.brokers.angelone import AngelOneClient, AngelOneError
@@ -52,6 +59,7 @@ def connection_status():
     return {
         "configured": angelone.configured,
         "connected": angelone.connected,
+        "automatic_login_configured": angelone.automatic_login_configured,
         "live_orders_enabled": False,
     }
 
@@ -86,6 +94,20 @@ async def connect_angelone(request: Request):
     return {"connected": True, "live_orders_enabled": False}
 
 
+@router.post("/connect/automatic", dependencies=[Depends(_require_admin)])
+def connect_angelone_automatically():
+    try:
+        angelone.login_from_settings()
+    except AngelOneError as exc:
+        status_code = (
+            503
+            if str(exc) == "ANGELONE_AUTO_LOGIN_NOT_CONFIGURED"
+            else 502
+        )
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    return {"connected": True, "live_orders_enabled": False}
+
+
 @router.get("/profile", dependencies=[Depends(_require_admin)])
 def angelone_profile():
     try:
@@ -110,6 +132,80 @@ def angelone_profile():
         "source": "ANGELONE_SMARTAPI",
         "live_orders_enabled": False,
     }
+
+
+@router.get("/funds", dependencies=[Depends(_require_admin)])
+def angelone_funds():
+    try:
+        funds = angelone.get_funds()
+    except AngelOneError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"source": "ANGELONE_SMARTAPI", "funds": funds}
+
+
+@router.get("/positions", dependencies=[Depends(_require_admin)])
+def angelone_positions():
+    try:
+        positions = angelone.get_positions()
+    except AngelOneError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"source": "ANGELONE_SMARTAPI", "positions": positions}
+
+
+@router.get("/orders", dependencies=[Depends(_require_admin)])
+def angelone_order_book():
+    try:
+        orders = angelone.get_order_book()
+    except AngelOneError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"source": "ANGELONE_SMARTAPI", "orders": orders}
+
+
+@router.get("/instruments/search", dependencies=[Depends(_require_admin)])
+def angelone_search_scrip(
+    search_text: str = Query(min_length=1, max_length=50),
+):
+    try:
+        instruments = angelone.search_scrip(
+            exchange="NSE",
+            search_text=search_text,
+        )
+    except AngelOneError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"source": "ANGELONE_SMARTAPI", "instruments": instruments}
+
+
+@router.get("/quote", dependencies=[Depends(_require_admin)])
+def angelone_quote(symbol: str, symbol_token: str):
+    try:
+        quote = angelone.get_ltp(
+            exchange="NSE",
+            symbol=symbol,
+            symbol_token=symbol_token,
+        )
+    except AngelOneError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"source": "ANGELONE_SMARTAPI", "quote": quote}
+
+
+@router.get("/candles", dependencies=[Depends(_require_admin)])
+def angelone_candles(
+    symbol_token: str,
+    interval: str,
+    from_date: str,
+    to_date: str,
+):
+    try:
+        candles = angelone.get_candles(
+            exchange="NSE",
+            symbol_token=symbol_token,
+            interval=interval,
+            from_date=from_date,
+            to_date=to_date,
+        )
+    except AngelOneError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"source": "ANGELONE_SMARTAPI", "candles": candles}
 
 
 @router.post("/disconnect", dependencies=[Depends(_require_admin)])

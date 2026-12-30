@@ -142,6 +142,7 @@ export interface UpstoxStatus {
 export interface AngelOneStatus {
   configured: boolean;
   connected: boolean;
+  automatic_login_configured: boolean;
   live_orders_enabled: false;
 }
 
@@ -150,6 +151,17 @@ export interface AngelOneProfile {
   exchanges: string[];
   source: "ANGELONE_SMARTAPI";
   live_orders_enabled: false;
+}
+
+export interface AngelOneReadOnlyAccount {
+  source: "ANGELONE_SMARTAPI";
+  funds: Record<string, unknown>;
+}
+
+export interface AngelOneReadOnlyList {
+  source: "ANGELONE_SMARTAPI";
+  positions?: Record<string, unknown>[];
+  orders?: Record<string, unknown>[];
 }
 
 export interface UpstoxFunds {
@@ -362,9 +374,35 @@ export const tradingApi = {
       body: JSON.stringify(credentials),
     })),
 
+  connectAngelOneAutomatically: (
+    token: string
+  ): Promise<{ connected: true; live_orders_enabled: false }> =>
+    request(
+      "/api/angelone/connect/automatic",
+      adminOptions(token, { method: "POST" })
+    ),
+
   angelOneProfile: (token: string): Promise<AngelOneProfile> =>
     request<AngelOneProfile>(
       "/api/angelone/profile",
+      adminOptions(token)
+    ),
+
+  angelOneFunds: (token: string): Promise<AngelOneReadOnlyAccount> =>
+    request<AngelOneReadOnlyAccount>(
+      "/api/angelone/funds",
+      adminOptions(token)
+    ),
+
+  angelOnePositions: (token: string): Promise<AngelOneReadOnlyList> =>
+    request<AngelOneReadOnlyList>(
+      "/api/angelone/positions",
+      adminOptions(token)
+    ),
+
+  angelOneOrders: (token: string): Promise<AngelOneReadOnlyList> =>
+    request<AngelOneReadOnlyList>(
+      "/api/angelone/orders",
       adminOptions(token)
     ),
 

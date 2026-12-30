@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "enabled": false,
+  "dry_run": true,
+  "name": "EMA 9/21 crossover with RSI 14 confirmation (unvalidated example)",
+  "broker": "angelone",
+  "exchange": "NSE",
+  "symbols": [],
+  "timeframe": "FIVE_MINUTE",
+  "ema_fast_period": 9,
+  "ema_slow_period": 21,
+  "rsi_period": 14,
+  "entry_rsi_min": 55,
+  "exit_rsi_max": 45,
+  "stop_loss_percent": 0.5,
+  "target_r_multiple": 1.5,
+  "no_new_entries_after": "14:45:00",
+  "square_off_at": "15:00:00"
+}

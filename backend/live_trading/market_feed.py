@@ -108,6 +108,7 @@ class AngelOneMarketFeed:
             self._app.run_forever(
                 ping_interval=10,
                 ping_timeout=5,
+                ping_payload="ping",
                 sslopt={"cert_reqs": ssl.CERT_REQUIRED},
             )
         except Exception as exc:

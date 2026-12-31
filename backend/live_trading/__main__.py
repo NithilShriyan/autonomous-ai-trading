@@ -169,6 +169,11 @@ def main() -> None:
                         type(exc).__name__,
                         exc_info=True,
                     )
+            else:
+                # SmartAPI sessions end daily. Exit while flat so that the
+                # container restarts and logs in again for the next session.
+                log.info("Market closed; restarting for a fresh login")
+                return
             time.sleep(5 if market_open else 30)
     except KeyboardInterrupt:
         log.critical(

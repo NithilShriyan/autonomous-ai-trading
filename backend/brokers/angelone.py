@@ -221,6 +221,8 @@ class AngelOneClient:
             authenticated=True,
         )
         data = payload.get("data")
+        if payload.get("status") is True and data is None:
+            return []
         if (
             payload.get("status") is not True
             or not isinstance(data, list)
@@ -236,6 +238,8 @@ class AngelOneClient:
             authenticated=True,
         )
         data = payload.get("data")
+        if payload.get("status") is True and data is None:
+            return []
         if (
             payload.get("status") is not True
             or not isinstance(data, list)

@@ -21,7 +21,9 @@ export default function AngelOneChart({
   candles,
   viewKey,
   trades = [],
+  vwap = false,
 }: {
+  vwap?: boolean;
   trades?: { entry: number; exit: number; opened_at: string; closed_at: string }[];
   candles: Candle[];
   viewKey: string;
@@ -34,6 +36,7 @@ export default function AngelOneChart({
     fast: ISeriesApi<"Line">;
     slow: ISeriesApi<"Line">;
     markers: ISeriesMarkersPluginApi<Time>;
+    average: ISeriesApi<"Line">;
   } | null>(null);
   const fittedView = useRef("");
 
@@ -62,6 +65,7 @@ export default function AngelOneChart({
       fast: created.addSeries(LineSeries, { color: "#38bdf8", lineWidth: 1, title: "EMA 9" }),
       slow: created.addSeries(LineSeries, { color: "#f59e0b", lineWidth: 1, title: "EMA 21" }),
       markers: createSeriesMarkers(series.current),
+      average: created.addSeries(LineSeries, { color: "#c084fc", lineWidth: 1, title: "VWAP" }),
     };
     return () => {
       created.remove();
@@ -90,6 +94,13 @@ export default function AngelOneChart({
     extras.current?.volume.setData(candles.map((c, i) => ({ time: times[i], value: c[5] })));
     extras.current?.fast.setData(ema(9));
     extras.current?.slow.setData(ema(21));
+    let day = "", value = 0, volumes = 0;
+    extras.current?.average.setData(!vwap ? [] : candles.map((c, i) => {
+      if (c[0].slice(0, 10) !== day) { day = c[0].slice(0, 10); value = 0; volumes = 0; }
+      value += ((c[2] + c[3] + c[4]) / 3) * c[5];
+      volumes += c[5];
+      return { time: times[i], value: volumes ? value / volumes : c[4] };
+    }));
     // Snap each fill to the candle that contains it.
     const at = (stamp: string) => times.filter((t) => t <= Date.parse(stamp) / 1000 + IST_OFFSET_SECONDS).at(-1);
     extras.current?.markers.setMarkers(
@@ -106,7 +117,7 @@ export default function AngelOneChart({
       chart.current?.timeScale().fitContent();
       fittedView.current = viewKey;
     }
-  }, [candles, viewKey, trades]);
+  }, [candles, viewKey, trades, vwap]);
 
   return <div ref={container} className="h-96 w-full" />;
 }

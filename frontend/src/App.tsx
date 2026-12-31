@@ -3,9 +3,11 @@ import AutoPanel from "./AutoPanel";
 import AngelOnePanel from "./AngelOnePanel";
 import Overview from "./Overview";
 import Breakouts from "./Breakouts";
+import StockPage from "./StockPage";
+import StockSearch from "./StockSearch";
 
 const PAGES = ["overview", "breakouts", "scanner", "strategies", "history", "broker"];
-const currentPage = () => PAGES.find((p) => `#${p}` === location.hash) ?? "overview";
+const currentPage = () => location.hash.startsWith("#stock/") ? location.hash.slice(1) : PAGES.find((p) => `#${p}` === location.hash) ?? "overview";
 
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem("token") ?? "");
@@ -52,7 +54,9 @@ export default function App() {
         <button onClick={() => { sessionStorage.removeItem("token"); setToken(""); }} className="px-3 py-2 text-left text-slate-400 md:mt-auto">Sign out</button>
       </nav>
       <main className="min-w-0 flex-1 p-4 md:p-6">
-        <h1 className="mb-4 text-2xl font-semibold capitalize">{page}</h1>
+        <h1 className="mb-4 text-2xl font-semibold capitalize">{page.startsWith("stock/") ? decodeURIComponent(page.slice(6)) : page}</h1>
+        <StockSearch token={token} />
+        {page.startsWith("stock/") && <StockPage key={page} token={token} symbol={decodeURIComponent(page.slice(6))} />}
         {page === "overview" && <Overview token={token} />}
         {page === "breakouts" && <Breakouts token={token} />}
         <AutoPanel token={token} page={page} />

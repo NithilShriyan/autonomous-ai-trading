@@ -37,7 +37,7 @@ export default function Breakouts({ token }: { token: string }) {
                 <thead className="text-slate-400"><tr>{["Stock", "Entry", "Change", "Stop", "Target", "Volume", "Time", "Status"].map((h) => <th key={h} className="pr-4">{h}</th>)}</tr></thead>
                 <tbody>{rows.map((s) => (
                   <tr key={s.symbol} className="border-t border-emerald-900/60">
-                    <td className="py-2 pr-4 font-semibold">{s.symbol}</td><td>₹{s.entry}</td><td>{s.change_percent === null ? "–" : `${s.change_percent}%`}</td><td>₹{s.stop}</td><td>₹{s.target}</td><td>{s.volume.toLocaleString("en-IN")}</td><td>{new Date(s.time).toLocaleString("en-IN")}</td><td>{s.status}</td>
+                    <td className="py-2 pr-4 font-semibold"><a className="underline" href={`#stock/${encodeURIComponent(s.symbol)}`}>{s.symbol}</a></td><td>₹{s.entry}</td><td>{s.change_percent === null ? "–" : `${s.change_percent}%`}</td><td>₹{s.stop}</td><td>₹{s.target}</td><td>{s.volume.toLocaleString("en-IN")}</td><td>{new Date(s.time).toLocaleString("en-IN")}</td><td>{s.status}</td>
                   </tr>
                 ))}</tbody>
               </table>

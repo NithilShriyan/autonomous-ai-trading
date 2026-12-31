@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import AutoPanel from "./AutoPanel";
 import AngelOnePanel from "./AngelOnePanel";
 import Overview from "./Overview";
+import Breakouts from "./Breakouts";
 
-const PAGES = ["overview", "scanner", "strategies", "history", "broker"];
+const PAGES = ["overview", "breakouts", "scanner", "strategies", "history", "broker"];
 const currentPage = () => PAGES.find((p) => `#${p}` === location.hash) ?? "overview";
 
 export default function App() {
@@ -53,6 +54,7 @@ export default function App() {
       <main className="min-w-0 flex-1 p-4 md:p-6">
         <h1 className="mb-4 text-2xl font-semibold capitalize">{page}</h1>
         {page === "overview" && <Overview token={token} />}
+        {page === "breakouts" && <Breakouts token={token} />}
         <AutoPanel token={token} page={page} />
         <div hidden={page !== "broker"}><AngelOnePanel token={token} /></div>
       </main>

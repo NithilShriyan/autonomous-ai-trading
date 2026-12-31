@@ -23,6 +23,7 @@ class AngelOneSession:
     client_code: str
     access_token: str
     refresh_token: str
+    feed_token: str
     expires_at: datetime
 
 
@@ -143,9 +144,10 @@ class AngelOneClient:
 
         access_token = data.get("jwtToken")
         refresh_token = data.get("refreshToken")
+        feed_token = data.get("feedToken")
         if not all(
             isinstance(value, str) and value.strip()
-            for value in (access_token, refresh_token)
+            for value in (access_token, refresh_token, feed_token)
         ):
             raise AngelOneError("ANGELONE_LOGIN_RESPONSE_INVALID")
 
@@ -155,8 +157,21 @@ class AngelOneClient:
                 client_code=client_code.strip(),
                 access_token=access_token,
                 refresh_token=refresh_token,
+                feed_token=feed_token,
                 expires_at=expires_at,
             )
+
+    def websocket_credentials(self) -> tuple[str, str, str, str]:
+        session = self._current_session()
+        api_key = self.settings.angelone_api_key
+        if not isinstance(api_key, SecretStr) or not api_key.get_secret_value():
+            raise AngelOneError("ANGELONE_NOT_CONFIGURED")
+        return (
+            session.access_token,
+            api_key.get_secret_value(),
+            session.client_code,
+            session.feed_token,
+        )
 
     def login_from_settings(self) -> None:
         if not self.automatic_login_configured:

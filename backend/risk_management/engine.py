@@ -124,7 +124,7 @@ class RiskManagementEngine:
         return RiskDecision(
             approved=True,
             quantity=quantity,
-            reason="APPROVED_FOR_PAPER_RESEARCH",
+            reason=f"APPROVED_FOR_{request.mode}",
             estimated_trade_value=trade_value,
             estimated_stop_risk=estimated_stop_risk,
         )

@@ -147,6 +147,7 @@ def test_failed_new_login_clears_previous_session(monkeypatch):
                 "jwtToken": make_jwt(expiry),
                 "refreshToken": "refresh-token",
                 "feedToken": "feed-token",
+                "feedToken": "feed-token",
             },
         }
     )
@@ -389,6 +390,7 @@ def test_smartapi_data_requests_use_vendor_paths_and_shapes(monkeypatch):
                         "data": {
                             "jwtToken": make_jwt(expiry),
                             "refreshToken": "refresh",
+                            "feedToken": "feed",
                         },
                     }
                 )

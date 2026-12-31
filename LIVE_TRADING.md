@@ -1,30 +1,44 @@
-# Live Trading Readiness
+# Angel One live trading
 
-## Current status
+## What this adds
 
-This repository is **not ready for live trading**. Angel One integration is
-currently limited to authentication and read-only profile, funds, positions,
-order-book, instrument search, quote, and candle requests. An optional
-server-side TOTP login is available. The broker adapter does not place or
-cancel Angel One orders, and no autonomous live-trading worker consumes the
-strategy signals.
+The repository now has a separate Angel One live worker:
 
-The configured strategy in `live_strategy.json` is an unvalidated example and
-is disabled by default. Its EMA/RSI evaluator is deterministic; it is not an AI
-strategy, a profitability claim, or an authorization to trade. It only
-produces signals from completed candles. No strategy is selected for real
-execution.
+- It submits real NSE cash `INTRADAY` `LIMIT` orders through SmartAPI.
+- It uses the SmartAPI v2 exchange-timestamped market feed and rejects stale
+  quotes.
+- It places a broker-side stop-limit order after an entry fill, reconciles
+  broker positions and orders on startup, and persists order intent before
+  submission.
+- Independent risk controls enforce the configured trade risk, daily loss,
+  order value, one-position, long-only, and no-leverage limits.
+- `STOP` in the configured state directory blocks new entries and requests an
+  exit for a tracked position.
 
-The deployment Compose file forces `TRADING_MODE=PAPER` and
-`LIVE_TRADING_ENABLED=false`. Do not override those safeguards to try to trade.
-No live account, order, stop-loss, or cancellation behavior has been tested.
+This is not a claim that the worker is ready for your account. The stop-order
+and order-tag request schemas require confirmation against your current
+Angel One account/API contract. There has been no live-account login, order,
+stop, cancellation, or crash-recovery test. The provided EMA/RSI strategy
+remains an unvalidated example and is disabled by default. Profitability is
+not guaranteed.
 
-## Angel One credentials
+The web application itself remains in PAPER mode. Only the separate
+`live-trader` service can submit Angel One orders.
 
-Keep all credentials on the backend host, preferably in the cloud provider's
-secret manager. For local development only, use an untracked `.env` file:
+For an Azure VM deployment with a static public IPv4 and SSH restricted to
+your address, see [the Azure deployment guide](deploy/azure/README.md).
+
+## Configuration and live gates
+
+Keep credentials in an untracked `.env` file or a cloud secret manager. Never
+commit or send these values:
 
 ```dotenv
+BROKER=angelone
+TRADING_MODE=LIVE
+LIVE_TRADING_ENABLED=true
+ANGELONE_LIVE_ENABLED=true
+
 ANGELONE_API_KEY=
 ANGELONE_CLIENT_CODE=
 ANGELONE_PIN=
@@ -32,80 +46,78 @@ ANGELONE_TOTP_SECRET=
 ANGELONE_CLIENT_LOCAL_IP=
 ANGELONE_CLIENT_PUBLIC_IP=
 ANGELONE_MAC_ADDRESS=
-APP_ADMIN_TOKEN=
+
+ANGELONE_ORDER_TAG_SCHEMA_CONFIRMED=false
+ANGELONE_STOP_ORDER_SCHEMA_CONFIRMED=false
+ANGELONE_ESTIMATED_ROUND_TRIP_COST=0
 ```
 
-Do not commit populated values or send them in chat. The TOTP seed and trading
-PIN are account credentials: anyone with both may be able to authenticate.
-Automatic login is only performed when an authenticated user calls the
-protected endpoint; it is not started on application boot. Access and refresh
-tokens remain in process memory and are lost at restart.
+The final three values are additional safety gates. Do not acknowledge the
+order-tag or stop-order schema until Angel One confirms the current request and
+response fields for your account. Set the estimated round-trip cost from
+current broker charge information; zero is rejected for live execution. The
+worker also verifies that its observed public IP matches
+`ANGELONE_CLIENT_PUBLIC_IP`.
 
-Before any future live integration, independently verify current SmartAPI
-account requirements, the registered public egress IP, any broker-mandated
-undertaking or approval, order/stop-order behavior, and applicable exchange or
-regulatory rules. The application does not determine whether an account is
-authorized for automated order placement.
+Configure the strategy in `live_strategy.json` only after independent
+validation. Live execution requires `enabled: true`, `dry_run: false`, and a
+non-empty list of exact NSE equity symbols. Do not use the shipped example as
+evidence of profitability. It does not execute arbitrary AI-generated code.
 
-## Strategy example
+The initial risk configuration is ₹5,000 capital, 0.5% risk per trade, 2%
+maximum daily loss, one position, no leverage, no short selling, and a ₹5,000
+maximum order value. These are enforced independently of the strategy.
 
-The included JSON file has `enabled: false`, `dry_run: true`, and an empty
-watchlist. It describes a long-only EMA 9/21 crossover with RSI 14 confirmation
-as a code/test example only. It has not been validated on historical or
-forward data. The example must not be treated as a recommended or profitable
-strategy.
+## Read-only account check
 
-The signal evaluator supports only this fixed strategy family; it does not
-execute arbitrary Python or AI-generated code. It rejects malformed,
-duplicate, and incomplete candle sequences and ignores a bar until its full
-timeframe has elapsed. NSE holidays and broker-feed outages still require
-handling in a future worker.
+After setting the Angel One credentials and registered network identity, run:
 
-Risk limits must be enforced by an independent execution layer, not trusted
-from this strategy file. The repository's paper limits are not proof of live
-account risk controls. A live implementation still needs broker-reconciled
-cash, positions, realized/unrealized P&L, per-trade loss sizing, a persistent
-three-trades-per-day cap, maximum open positions, a persistent emergency
-stop, duplicate/ambiguous-order handling, and recovery that stays locked when
-reconciliation is uncertain.
+```powershell
+python -m backend.live_trading check
+```
 
-## Oracle Cloud Always Free
+This authenticates and reads account funds, positions, and orders. It does not
+submit an order. It requires the machine's public egress IP to match the
+configured IP.
 
-The current Compose stack can run the web/API application in PAPER mode on a
-single VM, but it does not deploy or run a trading worker. Oracle's official
-[Always Free resource documentation](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
-currently describes the `VM.Standard.E2.1.Micro` shape as 1/8 OCPU, 1 GB RAM,
-and one public IP, and says Always Free compute must be created in the
-tenancy's home region. Availability can vary; the documentation notes that
-out-of-host-capacity errors can occur.
+## Live worker
 
-Oracle also documents reclaiming idle Always Free compute instances when, over
-a seven-day period, CPU utilization at the 95th percentile and network
-utilization are both below 20% (and memory utilization is below 20% for A1
-shapes). Therefore an Always Free VM is not a reliable unattended live-trading
-host. Check current Console labels, regional availability, IP and storage
-billing, quotas, and account terms before creating resources; do not assume
-that a resource is free merely because the VM shape is eligible.
+The Compose service is opt-in and does not start with the default stack. The
+backend continues to force PAPER mode:
 
-For this repository's paper-only Compose profile:
+```powershell
+docker compose --profile live up --build -d live-trader
+docker compose logs -f live-trader
+```
 
-1. Use an Always Free-eligible Ubuntu image in the home region and a persistent
-   boot volume. Point a DNS hostname to the VM before enabling the Caddy cloud
-   profile.
-2. Configure the HTTPS `APP_FRONTEND_URL` and `UPSTOX_REDIRECT_URI` values,
-   `APP_DOMAIN`, broker read-only credentials, and a strong admin token in the
-   VM's private environment file.
-3. Allow only required inbound ports (80/443 for Caddy and SSH restricted to
-   your administration IP). Do not expose the backend port or Docker socket.
-4. Use `docker compose --profile cloud up --build -d`. The stack continues to
-   force PAPER mode; it does not start a live or autonomous worker.
-5. Back up the SQLite and Caddy volumes, monitor VM and application health,
-   and verify restore procedures. A health check is not an uptime guarantee.
+The worker fails closed unless all live flags, risk settings, strategy
+configuration, broker credentials, feed timestamps, order schemas, account
+identity, and startup reconciliation pass. It uses the same persistent
+`trading-data` volume as the backend for the cross-process cycle lease and
+stores live state in `/data/live`.
 
-Do not leave a position dependent on this application or a free VM. Any future
-live release requires verified broker order lifecycle support, broker-held
-protective exits, position/order reconciliation, persistent scheduler
-ownership, reviewed risk limits, market-session/holiday handling, outage and
-restart tests, and successful paper/forward acceptance. Live order placement
-must remain disabled until those gates are implemented and separately
-authorized.
+To request an emergency stop, create `/data/live/STOP` in the worker container.
+The worker must be running to process the request; a broker-held stop order is
+the only protective order that remains active if the process or host stops.
+Always verify positions and orders in the Angel One app. Do not run more than
+one deployment against the account or trade manually in the same intraday
+account while the worker is active.
+
+## Operational limitations
+
+- SmartAPI and stop-limit behavior have not been verified against a live
+  account. A schema acknowledgement is an operator gate, not proof of broker
+  acceptance.
+- The strategy, market-data timing, broker fills, fees, and recovery behavior
+  need account-specific validation. The worker does not guarantee execution
+  or returns.
+- Daily trading-cost accounting uses the operator-configured round-trip cost
+  estimate, not a broker-confirmed final charge statement.
+- NSE holidays are handled by refusing stale/missing candles, not by a
+  maintained exchange holiday calendar.
+- A stop-limit can trigger without filling. If the worker cannot reconcile
+  the order or position, it halts and requires checking the Angel One app.
+- A free cloud VM is not a reliable unattended trading host. Verify static-IP
+  registration, own-algo requirements, persistence, backups, monitoring,
+  regional availability, and cloud billing before deployment. No cloud
+  resources are provisioned by this repository.

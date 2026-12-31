@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     trading_mode: Literal["PAPER", "LIVE"] = "PAPER"
 
     live_trading_enabled: bool = False
+    angelone_live_enabled: bool = False
+    angelone_order_tag_schema_confirmed: bool = False
+    angelone_stop_order_schema_confirmed: bool = False
     app_admin_token: str | None = None
 
     upstox_client_id: str | None = None
@@ -88,7 +91,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LIVE_TRADING_ENABLED requires TRADING_MODE=LIVE."
             )
-
         return self
 
 

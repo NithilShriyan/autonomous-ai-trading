@@ -261,8 +261,11 @@ class AngelOneLiveBroker:
             or quantity < 1
             or not price.is_finite()
             or price <= 0
-            or price * quantity
-            > Decimal(str(self.settings.max_live_order_value))
+            or (
+                side == "BUY"
+                and price * quantity
+                > Decimal(str(self.settings.max_live_order_value))
+            )
         ):
             raise AngelOneError("ANGELONE_ORDER_REQUEST_INVALID")
         try:

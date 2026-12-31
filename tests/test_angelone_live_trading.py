@@ -535,3 +535,35 @@ def test_startup_accounts_for_completed_partial_stop_before_reprotecting(
     assert engine.state["position"]["quantity"] == 1
     assert engine.state["position"]["stop_order_id"] == "stop-1"
     assert engine.state["gross_pnl"] == "-1"
+
+
+def test_order_value_cap_blocks_entries_but_never_exits(monkeypatch):
+    client = AngelOneClient(live_settings())
+    monkeypatch.setattr(
+        client,
+        "_request_json",
+        lambda *args, **kwargs: {"status": True, "data": {"orderid": "1"}},
+    )
+    broker = AngelOneLiveBroker(client, client.settings)
+    order = {
+        "instrument": NSEEquityInstrument("SBIN-EQ", "3045", Decimal("0.05")),
+        "quantity": 10,
+        "price": Decimal("503"),
+        "order_tag": "AT0123456789abcdef",
+    }
+
+    assert broker.place_limit(side="SELL", **order) == "1"
+    with pytest.raises(AngelOneError, match="ANGELONE_ORDER_REQUEST_INVALID"):
+        broker.place_limit(side="BUY", **order)
+
+
+def test_empty_positions_and_order_book_are_empty_lists(monkeypatch):
+    client = AngelOneClient(live_settings())
+    monkeypatch.setattr(
+        client,
+        "_request_json",
+        lambda *args, **kwargs: {"status": True, "data": None},
+    )
+
+    assert client.get_positions() == []
+    assert client.get_order_book() == []

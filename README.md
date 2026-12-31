@@ -57,9 +57,8 @@ committed.
   The autonomous runner remains paper-only and is not ready for real order
   execution; the live broker adapter independently rejects requests while
   live mode is disabled.
-- Live Upstox order placement must remain disabled. Do not set
-  `LIVE_TRADING_ENABLED=true`; this project is being integrated for paper
-  trading only.
+- The web/API container remains forced to PAPER by Compose. Its existing
+  Upstox reviewed-order path is separate from the Angel One autonomous worker.
 - Individual order notional is capped by `MAX_LIVE_ORDER_VALUE` (default
   ₹5,000). The reviewed order adapter submits NSE cash intraday (`I`) LIMIT
   orders only; SELL reviews require a positive matching intraday position.
@@ -78,28 +77,43 @@ committed.
 
 ## Angel One SmartAPI connection
 
-- The dashboard supports Angel One SmartAPI login and profile checks in
-  addition to the existing Upstox connection. Configure `ANGELONE_API_KEY`,
-  `ANGELONE_CLIENT_LOCAL_IP`, `ANGELONE_CLIENT_PUBLIC_IP`, and
-  `ANGELONE_MAC_ADDRESS` in the backend environment.
-- Enter the client code, trading PIN, and current six-digit TOTP in the
-  dashboard. The PIN and TOTP are sent to the backend only for login; session
-  tokens stay in server memory, expire using the broker JWT expiry, and are
-  cleared on restart or disconnect.
-- This connector is read-only: it exposes connection and account-profile
-  checks, not order placement, order cancellation, funds, or positions. It has
-  not been verified against a real Angel One account. Do not treat connection
-  success as trading approval.
+- The dashboard supports Angel One SmartAPI login/profile plus protected
+  read-only funds, positions, order-book, quote, instrument-search, and candle
+  endpoints. Configure `ANGELONE_API_KEY`, client network identity, and
+  `APP_ADMIN_TOKEN` in the backend environment.
+- Login can use a browser-entered PIN and current six-digit TOTP, or the
+  optional server-side `ANGELONE_CLIENT_CODE`, `ANGELONE_PIN`, and
+  `ANGELONE_TOTP_SECRET` values. Server-side secrets must remain in a private
+  `.env` or secret store; no credential value belongs in source control.
+  Session tokens are kept in process memory only and cleared on restart or
+  disconnect.
+- `live_strategy.json` is still a disabled, unvalidated EMA/RSI example. Its
+  deterministic evaluator rejects incomplete or out-of-order candles; it is
+  not a profitable or approved strategy.
+- A separate `backend.live_trading` worker now contains Angel One LIMIT order
+  placement/cancellation, timestamped WebSocket quotes, broker-stop handling,
+  risk checks, persistent intent, startup reconciliation, and a shared
+  persistent cycle lease. It is opt-in and refuses to start unless global live
+  flags, account checks, strategy configuration, cost estimate, and explicit
+  broker order-schema acknowledgements pass.
+- No live Angel One account, order, stop, cancellation, or crash-recovery test
+  has been performed. Broker stop/order-tag fields and charge assumptions
+  still require current account-specific confirmation. This code is not a
+  claim of live readiness or profitability; see [LIVE_TRADING.md](LIVE_TRADING.md).
 - Broker APIs are not interchangeable. Each additional provider requires its
   own documented adapter, instrument mapping, order and reconciliation
   behavior, and account testing. This application does not support an
   arbitrary broker merely by changing `BROKER`.
 
+See [LIVE_TRADING.md](LIVE_TRADING.md) for the live-worker gates, setup, and
+operational limitations.
+
 ## Docker deployment
 
 The Compose stack is designed for one Linux VM with a persistent Docker volume.
 It runs one API process and one SQLite database; do not scale the backend to
-multiple replicas. Live orders are forced off by Compose.
+multiple replicas. The backend stays in PAPER mode; an explicitly selected
+`live` profile starts a separate Angel One worker.
 
 ### Local Docker
 
@@ -143,11 +157,12 @@ pricing, free-credit expiry, data-center availability, and uptime are provider-
 specific and must be checked before creating resources. A VM reboot restarts the
 containers, but does not make trading safe to resume automatically.
 
-The cloud profile still uses `TRADING_MODE=PAPER` and
-`LIVE_TRADING_ENABLED=false`. No autonomous trading worker is started: strategy
-signal evaluation, automatic instrument-binding approval, live risk/recovery,
-and full broker reconciliation remain incomplete. Deployment success is not
-live-trading readiness.
+The `cloud` profile still uses `TRADING_MODE=PAPER` and
+`LIVE_TRADING_ENABLED=false`; it does not start the live worker. The `live`
+profile is separate and fails closed by default. Do not enable it until the
+strategy, broker stop/order-tag schema, charges, account identity, static IP,
+recovery behavior, and regulatory requirements have been confirmed. Deployment
+success is not live-trading readiness.
 
 ## Tests
 

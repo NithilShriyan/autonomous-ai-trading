@@ -9,6 +9,11 @@ import {
 export default function AngelOnePanel() {
   const [status, setStatus] = useState<AngelOneStatus | null>(null);
   const [profile, setProfile] = useState<AngelOneProfile | null>(null);
+  const [accountData, setAccountData] = useState<{
+    funds: Record<string, unknown>;
+    positions: Record<string, unknown>[];
+    orders: Record<string, unknown>[];
+  } | null>(null);
   const [adminToken, setAdminToken] = useState("");
   const [clientCode, setClientCode] = useState("");
   const [pin, setPin] = useState("");
@@ -71,6 +76,21 @@ export default function AngelOnePanel() {
     }
   }
 
+  async function connectAutomatically(): Promise<void> {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await tradingApi.connectAngelOneAutomatically(adminToken);
+      setMessage("Angel One connected using server-side TOTP configuration.");
+      await refreshStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "SmartAPI login failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function loadProfile(): Promise<void> {
     setBusy(true);
     setError("");
@@ -98,6 +118,29 @@ export default function AngelOnePanel() {
     }
   }
 
+  async function loadAccountData(): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      const [fundsResult, positionsResult, ordersResult] = await Promise.all([
+        tradingApi.angelOneFunds(adminToken),
+        tradingApi.angelOnePositions(adminToken),
+        tradingApi.angelOneOrders(adminToken),
+      ]);
+      setAccountData({
+        funds: fundsResult.funds,
+        positions: positionsResult.positions ?? [],
+        orders: ordersResult.orders ?? [],
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to load account state."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const inputClass =
     "mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white";
 
@@ -108,9 +151,10 @@ export default function AngelOnePanel() {
           <div>
             <h3 className="text-xl font-semibold">Angel One SmartAPI</h3>
             <p className="mt-2 max-w-3xl text-sm text-slate-400">
-              Read-only account connection. Your PIN and one-time TOTP are sent
-              to the backend only for login, are not saved in browser storage,
-              and are cleared from the form after the request.
+              Read-only account, funds, positions, order-book, quote, and
+              candle access. Browser-entered PIN/TOTP values are sent only for
+              login and cleared from the form. Optional automatic login uses
+              server-side secrets.
             </p>
           </div>
           <span className="rounded-full border border-amber-700 bg-amber-950 px-3 py-1 text-sm text-amber-200">
@@ -169,6 +213,18 @@ export default function AngelOnePanel() {
             type="button"
             disabled={
               busy ||
+              !status?.automatic_login_configured ||
+              !adminToken.trim()
+            }
+            onClick={() => void connectAutomatically()}
+            className="rounded-lg bg-cyan-700 px-4 py-2 font-medium hover:bg-cyan-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Connect using server TOTP
+          </button>
+          <button
+            type="button"
+            disabled={
+              busy ||
               !status?.configured ||
               !adminToken.trim() ||
               !clientCode.trim() ||
@@ -191,6 +247,14 @@ export default function AngelOnePanel() {
           <button
             type="button"
             disabled={busy || !adminToken.trim() || !status?.connected}
+            onClick={() => void loadAccountData()}
+            className="rounded-lg bg-slate-700 px-4 py-2 hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Load funds, positions &amp; orders
+          </button>
+          <button
+            type="button"
+            disabled={busy || !adminToken.trim() || !status?.connected}
             onClick={() => void disconnect()}
             className="rounded-lg border border-slate-600 px-4 py-2 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -204,10 +268,24 @@ export default function AngelOnePanel() {
             public IP, and MAC address in the server environment.
           </p>
         )}
+        {status?.configured && !status.automatic_login_configured && (
+          <p className="mt-4 text-sm text-slate-400">
+            Automatic login requires ANGELONE_CLIENT_CODE, ANGELONE_PIN, and
+            ANGELONE_TOTP_SECRET in the server environment.
+          </p>
+        )}
         {profile && (
           <div className="mt-5 rounded-lg border border-slate-700 p-4 text-sm">
             <p>Connected client code: {profile.client_code}</p>
             <p className="mt-1">Enabled exchanges: {profile.exchanges.join(", ")}</p>
+          </div>
+        )}
+        {accountData && (
+          <div className="mt-5 space-y-3 rounded-lg border border-slate-700 p-4">
+            <h4 className="font-medium">Read-only account snapshot</h4>
+            <pre className="max-h-96 overflow-auto whitespace-pre-wrap text-xs text-slate-300">
+              {JSON.stringify(accountData, null, 2)}
+            </pre>
           </div>
         )}
         <div className="mt-5 rounded-lg border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-100">

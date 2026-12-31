@@ -1,0 +1,1101 @@
+import json
+import logging
+import os
+import uuid
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from backend.brokers.angelone import AngelOneError
+from backend.core.config import Settings
+from backend.live_trading.broker import (
+    ACTIVE_ORDER_STATUSES,
+    AngelOneLiveBroker,
+    NSEEquityInstrument,
+)
+from backend.live_trading.config import LiveRunnerConfig
+from backend.live_trading.market_feed import AngelOneMarketFeed
+from backend.risk_management.configuration import configured_risk_settings
+from backend.risk_management.engine import RiskManagementEngine
+from backend.risk_management.models import TradeRequest
+from backend.trading_worker.live_strategy import (
+    LiveStrategyConfig,
+    StrategySignal,
+    evaluate_signal,
+)
+
+
+log = logging.getLogger(__name__)
+IST = ZoneInfo("Asia/Kolkata")
+TERMINAL_ORDER_STATUSES = {"complete", "rejected", "cancelled"}
+NORMAL_ORDER = "NORMAL"
+STOP_ORDER = "STOPLOSS"
+
+
+def _decimal(value: object, error: str) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError):
+        raise AngelOneError(error) from None
+    if not result.is_finite():
+        raise AngelOneError(error)
+    return result
+
+
+def _tick_price(
+    value: Decimal,
+    tick_size: Decimal,
+    rounding=ROUND_FLOOR,
+) -> Decimal:
+    return (
+        (value / tick_size).to_integral_value(rounding=rounding)
+        * tick_size
+    )
+
+
+def validate_live_configuration(
+    settings: Settings,
+    runner: LiveRunnerConfig,
+    strategy: LiveStrategyConfig,
+) -> None:
+    if not (
+        settings.trading_mode == "LIVE"
+        and settings.live_trading_enabled
+        and settings.angelone_live_enabled
+        and settings.broker == "angelone"
+    ):
+        raise AngelOneError("ANGELONE_LIVE_MODE_NOT_EXPLICITLY_ENABLED")
+    if not settings.angelone_stop_order_schema_confirmed:
+        raise AngelOneError("ANGELONE_STOP_ORDER_SCHEMA_NOT_CONFIRMED")
+    if not settings.angelone_order_tag_schema_confirmed:
+        raise AngelOneError("ANGELONE_ORDER_TAG_SCHEMA_NOT_CONFIRMED")
+    if (
+        settings.max_open_positions != 1
+        or settings.leverage_enabled
+        or settings.short_selling_enabled
+        or settings.max_exposure_percent > 100
+    ):
+        raise AngelOneError("ANGELONE_RISK_CONFIGURATION_UNSAFE")
+    if runner.estimated_round_trip_cost <= 0:
+        raise AngelOneError("ANGELONE_ROUND_TRIP_COST_REQUIRED")
+    if not strategy.enabled or strategy.dry_run or not strategy.symbols:
+        raise AngelOneError("ANGELONE_LIVE_STRATEGY_NOT_ARMED")
+
+
+class AngelOneLiveEngine:
+    """One-position, long-only Angel One execution with persistent intent."""
+
+    def __init__(
+        self,
+        broker: AngelOneLiveBroker,
+        feed: AngelOneMarketFeed,
+        settings: Settings,
+        runner: LiveRunnerConfig,
+        strategy: LiveStrategyConfig,
+        *,
+        sleep,
+        now,
+    ):
+        self.broker = broker
+        self.feed = feed
+        self.settings = settings
+        self.runner = runner
+        self.strategy = strategy
+        self.sleep = sleep
+        self.now = now
+        self.directory = Path(runner.state_dir)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.directory / "state.json"
+        self.state = self._load_state()
+        self.instruments: dict[str, NSEEquityInstrument] = {}
+
+    def _load_state(self) -> dict:
+        default = {
+            "date": "",
+            "trades": 0,
+            "gross_pnl": "0",
+            "estimated_costs": "0",
+            "halted": None,
+            "position": None,
+            "pending": None,
+            "last_candle": {},
+        }
+        if not self.state_path.exists():
+            return default
+        try:
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise AngelOneError("ANGELONE_STATE_FILE_INVALID") from None
+        required = set(default)
+        if (
+            not isinstance(state, dict)
+            or not required.issubset(state)
+            or not isinstance(state["last_candle"], dict)
+            or not isinstance(state["trades"], int)
+            or state["trades"] < 0
+            or (state["position"] is not None and not isinstance(state["position"], dict))
+            or (state["pending"] is not None and not isinstance(state["pending"], dict))
+        ):
+            raise AngelOneError("ANGELONE_STATE_FILE_INVALID")
+        return state
+
+    def save(self) -> None:
+        temporary = self.state_path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(self.state, stream, separators=(",", ":"), sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, self.state_path)
+
+    def reload_state(self) -> None:
+        self.state = self._load_state()
+
+    def halt(self, reason: str) -> None:
+        if self.state["halted"] != reason:
+            log.critical("Live trading halted: %s", reason)
+        self.state["halted"] = reason
+        self.save()
+
+    def start_new_day(self, today: str) -> None:
+        if self.state["date"] == today:
+            return
+        if self.state["position"] or self.state["pending"]:
+            self.halt("OVERNIGHT_STATE_REQUIRES_BROKER_RECONCILIATION")
+            return
+        previous_halt = self.state["halted"]
+        if previous_halt == "DAILY_LOSS_LIMIT":
+            previous_halt = None
+        self.state.update(
+            date=today,
+            trades=0,
+            gross_pnl="0",
+            estimated_costs="0",
+            halted=previous_halt,
+            last_candle={},
+        )
+        self.save()
+
+    def reconcile(self) -> bool:
+        """Require saved orders and positions to agree with Angel One."""
+        try:
+            rows = self.broker.get_order_book()
+            positions = self._open_intraday_positions(
+                self.broker.get_positions()
+            )
+        except (AngelOneError, KeyError, TypeError, ValueError):
+            self.halt("BROKER_RECONCILIATION_FAILED")
+            return False
+
+        if self.state["pending"]:
+            if not self._recover_pending(rows):
+                return False
+            try:
+                rows = self.broker.get_order_book()
+                positions = self._open_intraday_positions(
+                    self.broker.get_positions()
+                )
+            except (AngelOneError, KeyError, TypeError, ValueError):
+                self.halt("BROKER_RECONCILIATION_FAILED")
+                return False
+
+        try:
+            position = self.state["position"]
+            if position:
+                stop_order_id = position.get("stop_order_id")
+                stop_row = (
+                    self._find_order(rows, stop_order_id)
+                    if stop_order_id
+                    else None
+                )
+                if stop_order_id and stop_row is None:
+                    self.halt("BROKER_PROTECTIVE_STOP_MISSING")
+                    return False
+                if stop_row:
+                    stop_status = self._status(stop_row)
+                    if (
+                        stop_status not in ACTIVE_ORDER_STATUSES
+                        and stop_status not in TERMINAL_ORDER_STATUSES
+                    ):
+                        self.halt("BROKER_PROTECTIVE_STOP_STATUS_INVALID")
+                        return False
+                    if stop_status in TERMINAL_ORDER_STATUSES:
+                        try:
+                            filled = int(stop_row.get("filledshares") or 0)
+                        except (TypeError, ValueError):
+                            self.halt("BROKER_FILL_RESPONSE_INVALID")
+                            return False
+                        if filled and not self._apply_fill(
+                            {
+                                "kind": "SELL",
+                                "symbol": position["symbol"],
+                                "price": position["stop_price"],
+                                "quantity": int(position["quantity"]),
+                            },
+                            stop_row,
+                        ):
+                            return False
+                        if (
+                            self.state["position"]
+                            and filled == 0
+                            and stop_status in {"rejected", "cancelled"}
+                        ):
+                            self.state["halted"] = (
+                                "BROKER_PROTECTIVE_STOP_NOT_ACTIVE"
+                            )
+                        if self.state["position"]:
+                            self.state["position"]["stop_order_id"] = None
+                        self.save()
+                        rows = self.broker.get_order_book()
+                        positions = self._open_intraday_positions(
+                            self.broker.get_positions()
+                        )
+                        position = self.state["position"]
+
+                if position and not self._broker_position_matches(
+                    position,
+                    positions,
+                ):
+                    self.halt("BROKER_POSITION_MISMATCH")
+                    return False
+
+                if position and not position.get("stop_order_id"):
+                    if (
+                        self.state["halted"]
+                        and self.state["halted"].startswith(
+                            "BROKER_PROTECTIVE_STOP_"
+                        )
+                    ):
+                        return False
+                    if any(
+                        self._status(row) in ACTIVE_ORDER_STATUSES
+                        for row in rows
+                    ):
+                        self.halt("UNTRACKED_ACTIVE_BROKER_ORDER")
+                        return False
+                    instrument = self.instruments.get(position["symbol"])
+                    if instrument is None:
+                        self.halt("OPEN_POSITION_INSTRUMENT_NOT_LOADED")
+                        return False
+                    self._protect(instrument)
+                    position = self.state["position"]
+                    rows = self.broker.get_order_book()
+                    positions = self._open_intraday_positions(
+                        self.broker.get_positions()
+                    )
+                    if position is None:
+                        if positions or any(
+                            self._status(row) in ACTIVE_ORDER_STATUSES
+                            for row in rows
+                        ):
+                            self.halt("UNTRACKED_BROKER_ACTIVITY")
+                            return False
+                        return self.state["halted"] is None
+                    if not position.get("stop_order_id"):
+                        return False
+                    if not self._broker_position_matches(position, positions):
+                        self.halt("BROKER_PROTECTIVE_STOP_UNCONFIRMED")
+                        return False
+                    stop_row = self._find_order(
+                        rows,
+                        position["stop_order_id"],
+                    )
+                    if (
+                        stop_row is None
+                        or self._status(stop_row) not in ACTIVE_ORDER_STATUSES
+                    ):
+                        self.halt("BROKER_PROTECTIVE_STOP_UNCONFIRMED")
+                        return False
+
+                stop_order_id = (
+                    position.get("stop_order_id") if position else None
+                )
+                unexpected = [
+                    row
+                    for row in rows
+                    if self._status(row) in ACTIVE_ORDER_STATUSES
+                    and str(row.get("orderid")) != str(stop_order_id)
+                ]
+                if unexpected:
+                    self.halt("UNTRACKED_ACTIVE_BROKER_ORDER")
+                    return False
+            if self.state["position"] is None and (
+                positions
+                or any(
+                    self._status(row) in ACTIVE_ORDER_STATUSES
+                    for row in rows
+                )
+            ):
+                self.halt("UNTRACKED_BROKER_ACTIVITY")
+                return False
+        except (AngelOneError, KeyError, TypeError, ValueError):
+            self.halt("BROKER_RECONCILIATION_FAILED")
+            return False
+        return self.state["halted"] is None or bool(self.state["position"])
+
+    @staticmethod
+    def _broker_position_matches(position: dict, positions: list[dict]) -> bool:
+        matches = [
+            row
+            for row in positions
+            if row["symboltoken"] == position["token"]
+        ]
+        return (
+            len(positions) == 1
+            and len(matches) == 1
+            and matches[0]["quantity"] == int(position["quantity"])
+            and matches[0]["tradingsymbol"] == position["symbol"]
+        )
+
+    def _recover_pending(self, rows: list[dict]) -> bool:
+        pending = self.state["pending"]
+        row = self._find_order(
+            rows,
+            pending.get("order_id"),
+            pending.get("tag"),
+        )
+        if row is None:
+            self.halt("SUBMISSION_OUTCOME_UNKNOWN")
+            return False
+        order_id = row.get("orderid")
+        if not isinstance(order_id, str) or not order_id.strip():
+            self.halt("BROKER_ORDER_RESPONSE_INVALID")
+            return False
+        pending["order_id"] = order_id
+        self.save()
+        status = self._status(row)
+        if pending["kind"] == "STOP":
+            if status in ACTIVE_ORDER_STATUSES and self.state["position"]:
+                self.state["position"]["stop_order_id"] = order_id
+                self.state["pending"] = None
+                self.save()
+                return True
+            if status not in TERMINAL_ORDER_STATUSES or not self.state["position"]:
+                self.halt("BROKER_PROTECTIVE_STOP_NOT_ACTIVE")
+                return False
+            try:
+                filled = int(row.get("filledshares") or 0)
+            except (TypeError, ValueError):
+                self.halt("BROKER_FILL_RESPONSE_INVALID")
+                return False
+            if filled and not self._apply_fill(
+                {**pending, "kind": "SELL"},
+                row,
+            ):
+                return False
+            self.state["pending"] = None
+            if self.state["position"]:
+                self.state["position"]["stop_order_id"] = None
+                if filled == 0 and status in {"rejected", "cancelled"}:
+                    self.state["halted"] = (
+                        "BROKER_PROTECTIVE_STOP_NOT_ACTIVE"
+                    )
+            self.save()
+            return True
+        if status not in TERMINAL_ORDER_STATUSES:
+            try:
+                self.broker.cancel_order(order_id, NORMAL_ORDER)
+            except AngelOneError:
+                self.halt("PENDING_ORDER_CANCEL_UNKNOWN")
+                return False
+            row = self._wait_for_terminal(order_id, NORMAL_ORDER)
+            if row is None:
+                self.halt("PENDING_ORDER_STATE_UNKNOWN")
+                return False
+        if not self._apply_fill(pending, row):
+            return False
+        self.state["pending"] = None
+        if self._status(row) in {"rejected", "cancelled"}:
+            self.state["halted"] = "BROKER_ORDER_NOT_FILLED"
+        self.save()
+        return True
+
+    def enter_market_session(self) -> None:
+        self.start_new_day(self.now().astimezone(IST).date().isoformat())
+        profile = self.broker.client.get_profile()
+        if profile.get("clientcode") != self.settings.angelone_client_code:
+            raise AngelOneError("ANGELONE_ACCOUNT_ID_MISMATCH")
+        self.broker.available_cash()
+        self.instruments = self.broker.resolve_instruments(
+            self.strategy.symbols,
+            self.directory,
+            self.now().date().isoformat(),
+        )
+        rest_ltp = self.broker.client.get_ltp
+        self.feed.start()
+        deadline = self.now().timestamp() + 10
+        for symbol, instrument in self.instruments.items():
+            while True:
+                try:
+                    tick = self.feed.quote(
+                        instrument.token,
+                        self.runner.quote_max_age_seconds,
+                    )
+                    break
+                except AngelOneError as exc:
+                    if (
+                        str(exc) != "ANGELONE_FEED_QUOTE_UNAVAILABLE"
+                        or self.now().timestamp() >= deadline
+                    ):
+                        raise
+                    self.sleep(0.2)
+            response = rest_ltp(
+                exchange="NSE",
+                symbol=symbol,
+                symbol_token=instrument.token,
+            )
+            rest_price = _decimal(
+                response.get("ltp") if isinstance(response, dict) else None,
+                "ANGELONE_QUOTE_RESPONSE_INVALID",
+            )
+            if abs(tick.price - rest_price) / rest_price > Decimal("0.01"):
+                raise AngelOneError("ANGELONE_MARKET_FEED_PRICE_MISMATCH")
+        if not self.reconcile():
+            raise AngelOneError("ANGELONE_STARTUP_RECONCILIATION_FAILED")
+
+    def tick(self, now: datetime) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("LIVE_CLOCK_MUST_BE_TIMEZONE_AWARE")
+        local_now = now.astimezone(IST)
+        self.start_new_day(local_now.date().isoformat())
+        stop_requested = (self.directory / "STOP").exists()
+        if self.state["pending"]:
+            try:
+                if not self._recover_pending(self.broker.get_order_book()):
+                    return
+            except AngelOneError:
+                self.halt("PENDING_ORDER_REQUIRES_RECONCILIATION")
+                return
+        if self.state["position"]:
+            self.manage_position(local_now, stop_requested)
+            return
+        if (
+            self.state["halted"]
+            or stop_requested
+            or local_now.weekday() >= 5
+            or not self.runner.entry_start <= local_now.time() < self.runner.entry_end
+            or self.state["trades"] >= self.runner.max_trades_per_day
+        ):
+            return
+        self.consider_entries(local_now)
+
+    def consider_entries(self, now: datetime) -> None:
+        if self.state["halted"]:
+            return
+        for symbol in self.strategy.symbols:
+            instrument = self.instruments[symbol]
+            candles = self.broker.client.get_candles(
+                exchange="NSE",
+                symbol_token=instrument.token,
+                interval=self.strategy.timeframe,
+                from_date=(
+                    now
+                    - timedelta(
+                        days=12
+                        if self.strategy.timeframe == "FIVE_MINUTE"
+                        else 30
+                    )
+                ).strftime("%Y-%m-%d %H:%M"),
+                to_date=now.strftime("%Y-%m-%d %H:%M"),
+            )
+            if not candles:
+                continue
+            latest = self._latest_candle_time(candles, now)
+            if latest is None:
+                continue
+            candle_key = latest.isoformat()
+            if self.state["last_candle"].get(symbol) == candle_key:
+                continue
+            interval = timedelta(
+                minutes=5 if self.strategy.timeframe == "FIVE_MINUTE" else 15
+            )
+            if (
+                latest.date() != now.date()
+                or now - latest > interval + timedelta(seconds=90)
+            ):
+                continue
+            signal = evaluate_signal(
+                candles,
+                self.strategy,
+                now=now,
+                has_open_position=False,
+            )
+            self.state["last_candle"][symbol] = candle_key
+            self.save()
+            if signal.action != "BUY":
+                continue
+            self.enter(symbol, instrument, signal)
+            return
+
+    def enter(
+        self,
+        symbol: str,
+        instrument: NSEEquityInstrument,
+        signal: StrategySignal,
+    ) -> None:
+        tick = self.feed.quote(
+            instrument.token,
+            self.runner.quote_max_age_seconds,
+        )
+        rest = self.broker.client.get_ltp(
+            exchange="NSE",
+            symbol=symbol,
+            symbol_token=instrument.token,
+        )
+        rest_price = _decimal(
+            rest.get("ltp") if isinstance(rest, dict) else None,
+            "ANGELONE_QUOTE_RESPONSE_INVALID",
+        )
+        if abs(tick.price - rest_price) / rest_price > Decimal("0.01"):
+            self.halt("ANGELONE_MARKET_FEED_PRICE_MISMATCH")
+            return
+        if signal.reference_price is None or signal.stop_loss is None:
+            self.halt("LIVE_STRATEGY_SIGNAL_INVALID")
+            return
+        deviation = Decimal(str(self.runner.max_entry_deviation_percent)) / 100
+        if abs(tick.price - signal.reference_price) / signal.reference_price > deviation:
+            return
+
+        limit_price = _tick_price(
+            tick.price * Decimal("1.001"),
+            instrument.tick_size,
+            ROUND_CEILING,
+        )
+        stop_price = _tick_price(
+            limit_price
+            * (Decimal("1") - self.strategy.stop_loss_percent / 100),
+            instrument.tick_size,
+        )
+        cash = self.broker.available_cash()
+        capital = Decimal(str(self.settings.initial_capital))
+        account_equity = min(capital, cash)
+        risk_settings = configured_risk_settings(self.settings).model_copy(
+            update={
+                "max_open_positions": 1,
+                "max_trade_value": min(
+                    capital,
+                    Decimal(str(self.settings.max_live_order_value)),
+                ),
+            }
+        )
+        risk_engine = RiskManagementEngine(risk_settings)
+        risk = risk_engine.evaluate(
+            TradeRequest(
+                order_id=uuid.uuid4().hex,
+                symbol=symbol,
+                mode="LIVE",
+                entry_price=limit_price,
+                stop_loss=stop_price,
+                available_cash=cash,
+                account_equity=account_equity,
+                daily_realized_pnl=(
+                    Decimal(self.state["gross_pnl"])
+                    - Decimal(self.state["estimated_costs"])
+                ),
+                open_positions=0,
+            )
+        )
+        quantity = risk.quantity
+        max_trade_risk = (
+            account_equity
+            * Decimal(str(self.settings.risk_per_trade_percent))
+            / 100
+        )
+        while quantity > 0 and (
+            (limit_price - stop_price) * quantity
+            + self.runner.estimated_round_trip_cost
+            > max_trade_risk
+        ):
+            quantity -= 1
+        if not risk.approved or quantity < 1:
+            log.info("Entry rejected by independent risk controls: %s", risk.reason)
+            return
+        positions = self._open_intraday_positions(self.broker.get_positions())
+        active_orders = [
+            row for row in self.broker.get_order_book()
+            if self._status(row) in ACTIVE_ORDER_STATUSES
+        ]
+        if positions or active_orders:
+            self.halt("ACCOUNT_NOT_FLAT_BEFORE_ENTRY")
+            return
+        self._submit(
+            kind="BUY",
+            instrument=instrument,
+            quantity=quantity,
+            price=limit_price,
+            variety=NORMAL_ORDER,
+            trigger=None,
+        )
+        position = self.state["position"]
+        if position:
+            self._protect(instrument)
+
+    def _protect(self, instrument: NSEEquityInstrument) -> None:
+        position = self.state["position"]
+        stop = Decimal(position["stop_price"])
+        limit = _tick_price(
+            stop * Decimal("0.995"),
+            instrument.tick_size,
+        )
+        position["stop_limit_price"] = str(limit)
+        self.save()
+        self._submit(
+            kind="STOP",
+            instrument=instrument,
+            quantity=int(position["quantity"]),
+            price=limit,
+            variety=STOP_ORDER,
+            trigger=stop,
+        )
+        if self.state["pending"]:
+            return
+        if not position.get("stop_order_id"):
+            self.halt("BROKER_PROTECTIVE_STOP_MISSING")
+
+    def manage_position(self, now: datetime, stop_requested: bool) -> None:
+        position = self.state["position"]
+        if position["symbol"] not in self.instruments:
+            self.halt("OPEN_POSITION_INSTRUMENT_NOT_LOADED")
+            return
+        instrument = self.instruments[position["symbol"]]
+        if not position.get("stop_order_id"):
+            self.halt("BROKER_PROTECTIVE_STOP_MISSING")
+            self.close_position(instrument, "PROTECTIVE_STOP_MISSING")
+            return
+        try:
+            order = self._find_order(
+                self.broker.get_order_book(),
+                position["stop_order_id"],
+            )
+        except AngelOneError:
+            self.halt("BROKER_ORDER_STATUS_UNAVAILABLE")
+            return
+        if order is None:
+            self.halt("BROKER_PROTECTIVE_STOP_MISSING")
+            return
+        status = self._status(order)
+        if status in TERMINAL_ORDER_STATUSES:
+            filled = int(order.get("filledshares") or 0)
+            if filled:
+                if not self._apply_fill(
+                    {
+                        "kind": "SELL",
+                        "symbol": position["symbol"],
+                        "price": position["stop_price"],
+                        "quantity": int(position["quantity"]),
+                    },
+                    order,
+                ):
+                    return
+                if self.state["position"] is None:
+                    self.save()
+                    return
+            self.state["position"]["stop_order_id"] = None
+            self.save()
+            self.close_position(instrument, "PROTECTIVE_STOP_INACTIVE")
+            return
+        if status not in ACTIVE_ORDER_STATUSES:
+            self.halt("BROKER_PROTECTIVE_STOP_STATUS_INVALID")
+            return
+        tick = self.feed.quote(
+            instrument.token,
+            self.runner.quote_max_age_seconds,
+        )
+        price = tick.price
+        position = self.state["position"]
+        net_day = (
+            Decimal(self.state["gross_pnl"])
+            - Decimal(self.state["estimated_costs"])
+            - (
+                self.runner.estimated_round_trip_cost
+                if position
+                else Decimal("0")
+            )
+        )
+        daily_limit = (
+            Decimal(str(self.settings.initial_capital))
+            * Decimal(str(self.settings.max_daily_loss_percent))
+            / 100
+        )
+        reason = None
+        if net_day + (
+            price - Decimal(position["entry_price"])
+        ) * int(position["quantity"]) <= -daily_limit:
+            reason = "DAILY_LOSS_LIMIT"
+            self.halt(reason)
+        elif stop_requested:
+            reason = "EMERGENCY_STOP_FILE"
+        elif now.time() >= self.runner.square_off:
+            reason = "INTRADAY_SQUARE_OFF"
+        elif price >= Decimal(position["target_price"]):
+            reason = "TARGET_REACHED"
+        elif price <= Decimal(position.get("stop_limit_price", position["stop_price"])):
+            reason = "STOP_LIMIT_NOT_FILLED"
+        else:
+            candles = self.broker.client.get_candles(
+                exchange="NSE",
+                symbol_token=instrument.token,
+                interval=self.strategy.timeframe,
+                from_date=(
+                    now
+                    - timedelta(
+                        days=12
+                        if self.strategy.timeframe == "FIVE_MINUTE"
+                        else 30
+                    )
+                ).strftime("%Y-%m-%d %H:%M"),
+                to_date=now.strftime("%Y-%m-%d %H:%M"),
+            )
+            signal = evaluate_signal(
+                candles,
+                self.strategy,
+                now=now,
+                has_open_position=True,
+                position_stop_loss=Decimal(position["stop_price"]),
+                position_target=Decimal(position["target_price"]),
+            )
+            if signal.action == "SELL":
+                reason = signal.reason
+        if reason:
+            self.close_position(instrument, reason)
+
+    def close_position(
+        self,
+        instrument: NSEEquityInstrument,
+        reason: str,
+    ) -> None:
+        position = self.state["position"]
+        stop_order_id = position.get("stop_order_id")
+        if stop_order_id:
+            try:
+                row = self._find_order(
+                    self.broker.get_order_book(),
+                    stop_order_id,
+                )
+            except AngelOneError:
+                self.halt("BROKER_ORDER_STATUS_UNAVAILABLE")
+                return
+            if row is None:
+                self.halt("BROKER_PROTECTIVE_STOP_MISSING")
+                return
+            if self._status(row) not in TERMINAL_ORDER_STATUSES:
+                try:
+                    self.broker.cancel_order(stop_order_id, STOP_ORDER)
+                except AngelOneError:
+                    self.halt("BROKER_STOP_CANCEL_UNKNOWN")
+                    return
+                row = self._wait_for_terminal(stop_order_id, STOP_ORDER)
+                if row is None:
+                    self.halt("BROKER_STOP_CANCEL_UNCONFIRMED")
+                    return
+            if int(row.get("filledshares") or 0) > 0:
+                if not self._apply_fill(
+                    {
+                        "kind": "SELL",
+                        "symbol": position["symbol"],
+                        "price": position["stop_price"],
+                        "quantity": int(position["quantity"]),
+                    },
+                    row,
+                ):
+                    return
+                if self.state["position"] is None:
+                    self.save()
+                    return
+            self.state["position"]["stop_order_id"] = None
+            self.save()
+        positions = self._open_intraday_positions(self.broker.get_positions())
+        holding = next(
+            (
+                row for row in positions
+                if row["symboltoken"] == instrument.token
+            ),
+            None,
+        )
+        if holding is None or holding["quantity"] != int(position["quantity"]):
+            self.halt("BROKER_POSITION_MISMATCH_BEFORE_EXIT")
+            return
+        tick = self.feed.quote(
+            instrument.token,
+            self.runner.quote_max_age_seconds,
+        )
+        price = _tick_price(
+            tick.price * Decimal("0.997"),
+            instrument.tick_size,
+        )
+        log.warning("Submitting live exit: %s (%s)", position["symbol"], reason)
+        self._submit(
+            kind="SELL",
+            instrument=instrument,
+            quantity=int(position["quantity"]),
+            price=price,
+            variety=NORMAL_ORDER,
+            trigger=None,
+        )
+        position = self.state["position"]
+        if position and not position.get("stop_order_id") and not self.state["pending"]:
+            self._protect(instrument)
+
+    def _submit(
+        self,
+        *,
+        kind: str,
+        instrument: NSEEquityInstrument,
+        quantity: int,
+        price: Decimal,
+        variety: str,
+        trigger: Decimal | None,
+    ) -> None:
+        tag = f"AT{uuid.uuid4().hex[:16]}"
+        pending = {
+            "kind": kind,
+            "symbol": instrument.symbol,
+            "token": instrument.token,
+            "quantity": quantity,
+            "price": str(price),
+            "tag": tag,
+            "order_id": None,
+            "variety": variety,
+            "trigger": str(trigger) if trigger else None,
+        }
+        self.state["pending"] = pending
+        self.save()
+        try:
+            if kind == "STOP":
+                order_id = self.broker.place_stop_limit(
+                    instrument=instrument,
+                    quantity=quantity,
+                    trigger_price=trigger,
+                    limit_price=price,
+                    order_tag=tag,
+                )
+            else:
+                order_id = self.broker.place_limit(
+                    instrument=instrument,
+                    side=kind,
+                    quantity=quantity,
+                    price=price,
+                    order_tag=tag,
+                )
+        except AngelOneError as exc:
+            if str(exc) == "ANGELONE_ORDER_REJECTED":
+                self.state["pending"] = None
+                self.save()
+                if kind == "STOP":
+                    self.halt("BROKER_PROTECTIVE_STOP_REJECTED")
+                return
+            self.halt("ORDER_SUBMISSION_OUTCOME_UNKNOWN")
+            return
+        pending["order_id"] = order_id
+        self.save()
+        if kind == "STOP":
+            self._confirm_stop(pending)
+            return
+        row = self._wait_for_terminal(order_id, NORMAL_ORDER)
+        if row is None:
+            self.halt("ORDER_FINAL_STATUS_UNKNOWN")
+            return
+        if not self._apply_fill(pending, row):
+            return
+        self.state["pending"] = None
+        if self._status(row) in {"rejected", "cancelled"}:
+            self.state["halted"] = "BROKER_ORDER_NOT_FILLED"
+        self.save()
+
+    def _confirm_stop(self, pending: dict) -> None:
+        order_id = pending["order_id"]
+        for _ in range(3):
+            row = self._find_order(self.broker.get_order_book(), order_id)
+            if row is not None:
+                status = self._status(row)
+                if status in ACTIVE_ORDER_STATUSES:
+                    self.state["position"]["stop_order_id"] = order_id
+                    self.state["pending"] = None
+                    self.save()
+                    return
+                if status == "complete":
+                    if not self._apply_fill(
+                        {**pending, "kind": "SELL"},
+                        row,
+                    ):
+                        return
+                    self.state["pending"] = None
+                    self.save()
+                    return
+                if status in TERMINAL_ORDER_STATUSES:
+                    self.state["pending"] = None
+                    self.halt("BROKER_PROTECTIVE_STOP_REJECTED")
+                    return
+            self.sleep(1)
+        self.halt("BROKER_PROTECTIVE_STOP_UNCONFIRMED")
+
+    def _wait_for_terminal(
+        self,
+        order_id: str,
+        variety: str,
+    ) -> dict | None:
+        for attempt in range(8):
+            row = self._find_order(self.broker.get_order_book(), order_id)
+            if row is not None and self._status(row) in TERMINAL_ORDER_STATUSES:
+                return row
+            if attempt == 3:
+                try:
+                    self.broker.cancel_order(order_id, variety)
+                except AngelOneError:
+                    return None
+            self.sleep(1)
+        return None
+
+    def _apply_fill(self, order: dict, row: dict) -> bool:
+        try:
+            filled = int(row["filledshares"])
+        except (KeyError, TypeError, ValueError):
+            self.halt("BROKER_FILL_RESPONSE_INVALID")
+            return False
+        if filled < 0 or filled > int(order["quantity"]):
+            self.halt("BROKER_FILL_RESPONSE_INVALID")
+            return False
+        if filled == 0:
+            return True
+        price = _decimal(
+            row.get("averageprice") or order["price"],
+            "BROKER_FILL_RESPONSE_INVALID",
+        )
+        if price <= 0:
+            self.halt("BROKER_FILL_RESPONSE_INVALID")
+            return False
+        if order["kind"] == "BUY":
+            if self.state["position"] is not None:
+                self.halt("UNEXPECTED_BROKER_BUY_FILL")
+                return False
+            stop = _tick_price(
+                price
+                * (Decimal("1") - self.strategy.stop_loss_percent / 100),
+                self.instruments[order["symbol"]].tick_size,
+            )
+            target = _tick_price(
+                price
+                * (
+                    Decimal("1")
+                    + self.strategy.stop_loss_percent
+                    * self.strategy.target_r_multiple
+                    / 100
+                ),
+                self.instruments[order["symbol"]].tick_size,
+                ROUND_CEILING,
+            )
+            self.state["position"] = {
+                "symbol": order["symbol"],
+                "token": order["token"],
+                "quantity": filled,
+                "entry_price": str(price),
+                "stop_price": str(stop),
+                "target_price": str(target),
+                "stop_order_id": None,
+            }
+            self.state["trades"] += 1
+        elif order["kind"] == "SELL":
+            position = self.state["position"]
+            if position is None or filled > int(position["quantity"]):
+                self.halt("UNEXPECTED_BROKER_SELL_FILL")
+                return False
+            self.state["gross_pnl"] = str(
+                Decimal(self.state["gross_pnl"])
+                + (
+                    price - Decimal(position["entry_price"])
+                ) * filled
+            )
+            position["quantity"] -= filled
+            if position["quantity"] == 0:
+                self.state["estimated_costs"] = str(
+                    Decimal(self.state["estimated_costs"])
+                    + self.runner.estimated_round_trip_cost
+                )
+                self.state["position"] = None
+        else:
+            self.halt("BROKER_ORDER_KIND_INVALID")
+            return False
+        return True
+
+    @staticmethod
+    def _find_order(
+        rows: list[dict],
+        order_id: str | None = None,
+        tag: str | None = None,
+    ) -> dict | None:
+        if not isinstance(rows, list):
+            raise AngelOneError("ANGELONE_ORDER_BOOK_RESPONSE_INVALID")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise AngelOneError("ANGELONE_ORDER_BOOK_RESPONSE_INVALID")
+            if order_id and str(row.get("orderid")) == str(order_id):
+                return row
+            if tag and row.get("ordertag") == tag:
+                return row
+        return None
+
+    @staticmethod
+    def _status(row: dict) -> str:
+        status = row.get("status")
+        if not isinstance(status, str) or not status.strip():
+            raise AngelOneError("ANGELONE_ORDER_STATUS_INVALID")
+        return status.strip().lower()
+
+    @staticmethod
+    def _open_intraday_positions(rows: list[dict]) -> list[dict]:
+        if not isinstance(rows, list):
+            raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID")
+        opened = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID")
+            if row.get("producttype") != "INTRADAY":
+                continue
+            try:
+                quantity = int(row["netqty"])
+                token = row["symboltoken"]
+                symbol = row["tradingsymbol"]
+            except (KeyError, TypeError, ValueError):
+                raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID") from None
+            if not isinstance(token, str) or not token.isdigit():
+                raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID")
+            if not isinstance(symbol, str) or not symbol:
+                raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID")
+            if quantity:
+                opened.append(
+                    {
+                        "quantity": quantity,
+                        "symboltoken": token,
+                        "tradingsymbol": symbol,
+                    }
+                )
+        return opened
+
+    def _latest_candle_time(
+        self,
+        candles: list[list[object]],
+        now: datetime,
+    ) -> datetime | None:
+        if not isinstance(candles, list):
+            raise AngelOneError("ANGELONE_CANDLE_RESPONSE_INVALID")
+        try:
+            timestamps = []
+            for row in candles:
+                if not isinstance(row, list) or len(row) != 6:
+                    raise ValueError
+                timestamp = datetime.fromisoformat(str(row[0]))
+                if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                    timestamp = timestamp.replace(tzinfo=IST)
+                timestamps.append(timestamp.astimezone(IST))
+        except (TypeError, ValueError, IndexError):
+            raise AngelOneError("ANGELONE_CANDLE_RESPONSE_INVALID") from None
+        if len(timestamps) != len(candles) or timestamps != sorted(set(timestamps)):
+            raise AngelOneError("ANGELONE_CANDLE_RESPONSE_INVALID")
+        interval = timedelta(
+            minutes=5 if self.strategy.timeframe == "FIVE_MINUTE" else 15
+        )
+        completed = [
+            timestamp for timestamp in timestamps
+            if timestamp + interval <= now
+        ]
+        return completed[-1] if completed else None

@@ -27,6 +27,37 @@ services:
       retries: 3
       start_period: 30s
 
+  live-trader:
+    profiles:
+      - live
+    build:
+      context: .
+      dockerfile: backend.Dockerfile
+    command: ["python", "-m", "backend.live_trading"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENVIRONMENT: production
+      BROKER: ${BROKER:-upstox}
+      TRADING_MODE: ${TRADING_MODE:-PAPER}
+      LIVE_TRADING_ENABLED: ${LIVE_TRADING_ENABLED:-false}
+      DATABASE_URL: sqlite:////data/trading.db
+      ANGELONE_STRATEGY_FILE: /app/live_strategy.json
+      ANGELONE_STATE_DIR: /data/live
+    volumes:
+      - trading-data:/data
+      - ./live_strategy.json:/app/live_strategy.json:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "5"
+
   frontend:
     build:
       context: ./frontend

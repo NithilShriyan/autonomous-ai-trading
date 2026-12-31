@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,11 +13,14 @@ class Settings(BaseSettings):
     ] = "development"
 
     market: Literal["NSE_CASH"] = "NSE_CASH"
-    broker: Literal["upstox"] = "upstox"
+    broker: Literal["upstox", "angelone"] = "upstox"
 
     trading_mode: Literal["PAPER", "LIVE"] = "PAPER"
 
     live_trading_enabled: bool = False
+    angelone_live_enabled: bool = False
+    angelone_order_tag_schema_confirmed: bool = False
+    angelone_stop_order_schema_confirmed: bool = False
     app_admin_token: str | None = None
 
     upstox_client_id: str | None = None
@@ -25,7 +28,10 @@ class Settings(BaseSettings):
     upstox_redirect_uri: str = (
         "http://localhost:8000/api/upstox/callback"
     )
-    angelone_api_key: str | None = None
+    angelone_api_key: SecretStr | None = None
+    angelone_client_code: str | None = None
+    angelone_pin: SecretStr | None = None
+    angelone_totp_secret: SecretStr | None = None
     angelone_client_local_ip: str | None = None
     angelone_client_public_ip: str | None = None
     angelone_mac_address: str | None = None
@@ -85,7 +91,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LIVE_TRADING_ENABLED requires TRADING_MODE=LIVE."
             )
-
         return self
 
 

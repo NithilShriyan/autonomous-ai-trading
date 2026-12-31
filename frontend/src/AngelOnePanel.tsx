@@ -1,10 +1,32 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+
+import AngelOneChart, { type Candle } from "./AngelOneChart";
 
 import {
   tradingApi,
+  type AngelOneInstrument,
   type AngelOneProfile,
   type AngelOneStatus,
 } from "./services/api";
+
+const INTERVALS = [
+  { value: "ONE_MINUTE", label: "1 min", days: 5 },
+  { value: "FIVE_MINUTE", label: "5 min", days: 15 },
+  { value: "FIFTEEN_MINUTE", label: "15 min", days: 40 },
+  { value: "ONE_DAY", label: "1 day", days: 365 },
+];
+
+// SmartAPI expects "YYYY-MM-DD HH:MM" in Indian time.
+const istStamp = (date: Date): string =>
+  date.toLocaleString("sv-SE", { timeZone: "Asia/Kolkata" }).slice(0, 16);
+
+const rupees = (value: unknown): string =>
+  value === undefined || value === null || value === ""
+    ? "-"
+    : new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+      }).format(Number(value));
 
 export default function AngelOnePanel() {
   const [status, setStatus] = useState<AngelOneStatus | null>(null);
@@ -21,6 +43,79 @@ export default function AngelOnePanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [search, setSearch] = useState("");
+  const [matches, setMatches] = useState<AngelOneInstrument[]>([]);
+  const [instrument, setInstrument] = useState<AngelOneInstrument | null>(null);
+  const [interval, setChartInterval] = useState("FIVE_MINUTE");
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [quote, setQuote] = useState<Record<string, unknown> | null>(null);
+  const [chartError, setChartError] = useState("");
+
+  const connected = Boolean(status?.connected);
+
+  const loadChart = useCallback(
+    async (isCurrent: () => boolean): Promise<void> => {
+      if (!instrument) return;
+      const days = INTERVALS.find((item) => item.value === interval)!.days;
+      const now = new Date();
+      try {
+        const [candleResult, quoteResult] = await Promise.all([
+          tradingApi.angelOneCandles(adminToken, {
+            symbol_token: instrument.symboltoken,
+            interval,
+            from_date: istStamp(new Date(now.getTime() - days * 86_400_000)),
+            to_date: istStamp(now),
+          }),
+          tradingApi.angelOneQuote(adminToken, instrument),
+        ]);
+        if (!isCurrent()) return;
+        setCandles(candleResult.candles);
+        setQuote(quoteResult.quote);
+        setChartError(
+          candleResult.candles.length ? "" : "No candles for this period."
+        );
+      } catch (err) {
+        if (isCurrent()) {
+          setChartError(
+            err instanceof Error ? err.message : "Unable to load the chart."
+          );
+        }
+      }
+    },
+    [adminToken, instrument, interval]
+  );
+
+  useEffect(() => {
+    if (!connected || !instrument) return;
+    let active = true;
+    setCandles([]);
+    setQuote(null);
+    setChartError("");
+    void loadChart(() => active);
+    const timer = window.setInterval(() => void loadChart(() => active), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [connected, instrument, loadChart]);
+
+  async function findStock(): Promise<void> {
+    setChartError("");
+    try {
+      const result = await tradingApi.angelOneSearch(
+        adminToken,
+        search.trim().toUpperCase()
+      );
+      const equities = result.instruments.filter((item) =>
+        item.tradingsymbol.endsWith("-EQ")
+      );
+      setMatches(equities);
+      if (equities.length === 1) setInstrument(equities[0]);
+      if (!equities.length) setChartError("No NSE stock matches that name.");
+    } catch (err) {
+      setChartError(err instanceof Error ? err.message : "Search failed.");
+    }
+  }
 
   async function refreshStatus(): Promise<void> {
     try {
@@ -67,6 +162,7 @@ export default function AngelOnePanel() {
       setTotp("");
       setMessage("Angel One account connected for read-only account access.");
       await refreshStatus();
+      await loadAccountData();
     } catch (err) {
       setPin("");
       setTotp("");
@@ -84,20 +180,9 @@ export default function AngelOnePanel() {
       await tradingApi.connectAngelOneAutomatically(adminToken);
       setMessage("Angel One connected using server-side TOTP configuration.");
       await refreshStatus();
+      await loadAccountData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "SmartAPI login failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function loadProfile(): Promise<void> {
-    setBusy(true);
-    setError("");
-    try {
-      setProfile(await tradingApi.angelOneProfile(adminToken));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load profile.");
     } finally {
       setBusy(false);
     }
@@ -107,6 +192,7 @@ export default function AngelOnePanel() {
     setBusy(true);
     setError("");
     setProfile(null);
+    setAccountData(null);
     try {
       await tradingApi.disconnectAngelOne(adminToken);
       setMessage("SmartAPI session token cleared from this server process.");
@@ -122,11 +208,14 @@ export default function AngelOnePanel() {
     setBusy(true);
     setError("");
     try {
-      const [fundsResult, positionsResult, ordersResult] = await Promise.all([
+      const [profileResult, fundsResult, positionsResult, ordersResult] =
+        await Promise.all([
+        tradingApi.angelOneProfile(adminToken),
         tradingApi.angelOneFunds(adminToken),
         tradingApi.angelOnePositions(adminToken),
         tradingApi.angelOneOrders(adminToken),
       ]);
+      setProfile(profileResult);
       setAccountData({
         funds: fundsResult.funds,
         positions: positionsResult.positions ?? [],
@@ -145,23 +234,42 @@ export default function AngelOnePanel() {
     "mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white";
 
   return (
-    <section className="space-y-6">
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h3 className="text-xl font-semibold">Angel One SmartAPI</h3>
-            <p className="mt-2 max-w-3xl text-sm text-slate-400">
-              Read-only account, funds, positions, order-book, quote, and
-              candle access. Browser-entered PIN/TOTP values are sent only for
-              login and cleared from the form. Optional automatic login uses
-              server-side secrets.
-            </p>
-          </div>
-          <span className="rounded-full border border-amber-700 bg-amber-950 px-3 py-1 text-sm text-amber-200">
-            {status?.connected ? "CONNECTED" : "NOT CONNECTED"}
-          </span>
+    <main className="mx-auto max-w-6xl space-y-6 p-4 md:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">Angel One</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            {profile
+              ? `Client ${profile.client_code}. ${profile.exchanges.join(", ")}`
+              : "Read-only view. No orders are placed from this page."}
+          </p>
         </div>
+        <span
+          className={`rounded-full border px-3 py-1 text-sm ${
+            connected
+              ? "border-green-700 bg-green-950 text-green-300"
+              : "border-amber-700 bg-amber-950 text-amber-200"
+          }`}
+        >
+          {connected ? "Connected" : "Not connected"}
+        </span>
+      </header>
 
+      {(message || error) && (
+        <div
+          role={error ? "alert" : "status"}
+          className={`rounded-lg border p-4 ${
+            error
+              ? "border-red-700 bg-red-950 text-red-200"
+              : "border-green-700 bg-green-950 text-green-200"
+          }`}
+        >
+          {error || message}
+        </div>
+      )}
+
+      <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 md:p-6">
+        <h2 className="text-lg font-semibold">Connection</h2>
         <label className="mt-5 block text-sm text-slate-300">
           App admin token
           <input
@@ -238,19 +346,11 @@ export default function AngelOnePanel() {
           </button>
           <button
             type="button"
-            disabled={busy || !adminToken.trim() || !status?.connected}
-            onClick={() => void loadProfile()}
-            className="rounded-lg bg-slate-700 px-4 py-2 hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Check account
-          </button>
-          <button
-            type="button"
-            disabled={busy || !adminToken.trim() || !status?.connected}
+            disabled={busy || !adminToken.trim() || !connected}
             onClick={() => void loadAccountData()}
             className="rounded-lg bg-slate-700 px-4 py-2 hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Load funds, positions &amp; orders
+            Refresh account
           </button>
           <button
             type="button"
@@ -274,36 +374,172 @@ export default function AngelOnePanel() {
             ANGELONE_TOTP_SECRET in the server environment.
           </p>
         )}
-        {profile && (
-          <div className="mt-5 rounded-lg border border-slate-700 p-4 text-sm">
-            <p>Connected client code: {profile.client_code}</p>
-            <p className="mt-1">Enabled exchanges: {profile.exchanges.join(", ")}</p>
-          </div>
-        )}
-        {accountData && (
-          <div className="mt-5 space-y-3 rounded-lg border border-slate-700 p-4">
-            <h4 className="font-medium">Read-only account snapshot</h4>
-            <pre className="max-h-96 overflow-auto whitespace-pre-wrap text-xs text-slate-300">
-              {JSON.stringify(accountData, null, 2)}
-            </pre>
-          </div>
-        )}
-        <div className="mt-5 rounded-lg border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-100">
-          Trading is unavailable through this connector. No Angel One orders
-          are created or cancelled; live execution remains disabled.
-        </div>
-      </div>
+      </section>
 
-      {(message || error) && (
-        <div
-          role={error ? "alert" : "status"}
-          className={`rounded-lg border p-4 ${
-            error
-              ? "border-red-700 bg-red-950 text-red-200"
-              : "border-green-700 bg-green-950 text-green-200"
-          }`}
-        >
-          {error || message}
+      <section className="grid gap-4 sm:grid-cols-3">
+        {[
+          ["Available cash", accountData?.funds.availablecash],
+          ["Net balance", accountData?.funds.net],
+          ["Unrealised P&L", accountData?.funds.m2munrealized],
+        ].map(([label, value]) => (
+          <div
+            key={String(label)}
+            className="rounded-xl border border-slate-800 bg-slate-900 p-4"
+          >
+            <p className="text-sm text-slate-400">{String(label)}</p>
+            <p className="mt-1 text-2xl font-bold">{rupees(value)}</p>
+          </div>
+        ))}
+      </section>
+
+      <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 md:p-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold">
+              {instrument ? instrument.tradingsymbol : "Price chart"}
+            </h2>
+            {quote && (
+              <p className="mt-1 text-sm text-slate-400">
+                Last {rupees(quote.ltp)}, previous close {rupees(quote.close)}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              aria-label="Stock name"
+              className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
+              placeholder="SBIN"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && connected && search.trim()) {
+                  void findStock();
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={!connected || !adminToken.trim() || !search.trim()}
+              onClick={() => void findStock()}
+              className="rounded-lg bg-cyan-600 px-4 py-2 font-medium hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Search
+            </button>
+            <select
+              aria-label="Candle interval"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
+              value={interval}
+              onChange={(event) => setChartInterval(event.target.value)}
+            >
+              {INTERVALS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {matches.length > 1 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {matches.map((item) => (
+              <button
+                key={item.symboltoken}
+                type="button"
+                onClick={() => setInstrument(item)}
+                className="rounded-lg border border-slate-700 px-3 py-1 text-sm hover:bg-slate-800"
+              >
+                {item.tradingsymbol}
+              </button>
+            ))}
+          </div>
+        )}
+        {chartError && (
+          <p role="alert" className="mt-3 text-sm text-amber-300">
+            {chartError}
+          </p>
+        )}
+        {!instrument && (
+          <p className="mt-3 text-sm text-slate-400">
+            Connect, then search for a stock to see its chart.
+          </p>
+        )}
+        <div className="mt-4">
+          <AngelOneChart
+            candles={connected ? candles : []}
+            viewKey={`${instrument?.symboltoken}-${interval}`}
+          />
+        </div>
+      </section>
+
+      <DataTable
+        title="Positions"
+        empty={accountData ? "No open positions." : "Connect to see positions."}
+        rows={accountData?.positions ?? []}
+        columns={[
+          ["tradingsymbol", "Stock"],
+          ["netqty", "Quantity"],
+          ["avgnetprice", "Average price"],
+          ["ltp", "Last price"],
+          ["pnl", "P&L"],
+        ]}
+      />
+      <DataTable
+        title="Orders"
+        empty={accountData ? "No orders today." : "Connect to see orders."}
+        rows={accountData?.orders ?? []}
+        columns={[
+          ["tradingsymbol", "Stock"],
+          ["transactiontype", "Side"],
+          ["quantity", "Quantity"],
+          ["price", "Price"],
+          ["status", "Status"],
+        ]}
+      />
+    </main>
+  );
+}
+
+function DataTable({
+  title,
+  empty,
+  rows,
+  columns,
+}: {
+  title: string;
+  empty: string;
+  rows: Record<string, unknown>[];
+  columns: [string, string][];
+}) {
+  return (
+    <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 md:p-6">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      {rows.length === 0 ? (
+        <p className="mt-2 text-sm text-slate-400">{empty}</p>
+      ) : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-slate-400">
+              <tr>
+                {columns.map(([key, label]) => (
+                  <th key={key} className="py-2 pr-4 font-normal">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={index} className="border-t border-slate-800">
+                  {columns.map(([key]) => (
+                    <td key={key} className="py-2 pr-4">
+                      {String(row[key] ?? "-")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

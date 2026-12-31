@@ -139,6 +139,11 @@ export interface UpstoxStatus {
   admin_token_configured: boolean;
 }
 
+export interface AngelOneInstrument {
+  tradingsymbol: string;
+  symboltoken: string;
+}
+
 export interface AngelOneStatus {
   configured: boolean;
   connected: boolean;
@@ -403,6 +408,36 @@ export const tradingApi = {
   angelOneOrders: (token: string): Promise<AngelOneReadOnlyList> =>
     request<AngelOneReadOnlyList>(
       "/api/angelone/orders",
+      adminOptions(token)
+    ),
+
+  angelOneSearch: (
+    token: string,
+    text: string
+  ): Promise<{ instruments: AngelOneInstrument[] }> =>
+    request(
+      `/api/angelone/instruments/search?${new URLSearchParams({ search_text: text })}`,
+      adminOptions(token)
+    ),
+
+  angelOneQuote: (
+    token: string,
+    instrument: AngelOneInstrument
+  ): Promise<{ quote: Record<string, unknown> }> =>
+    request(
+      `/api/angelone/quote?${new URLSearchParams({
+        symbol: instrument.tradingsymbol,
+        symbol_token: instrument.symboltoken,
+      })}`,
+      adminOptions(token)
+    ),
+
+  angelOneCandles: (
+    token: string,
+    query: { symbol_token: string; interval: string; from_date: string; to_date: string }
+  ): Promise<{ candles: [string, number, number, number, number, number][] }> =>
+    request(
+      `/api/angelone/candles?${new URLSearchParams(query)}`,
       adminOptions(token)
     ),
 

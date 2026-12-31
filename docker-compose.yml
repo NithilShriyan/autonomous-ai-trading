@@ -11,6 +11,7 @@ services:
       TRADING_MODE: PAPER
       LIVE_TRADING_ENABLED: "false"
       DATABASE_URL: sqlite:////data/trading.db
+      ANGELONE_STATE_DIR: /data/live
       APP_FRONTEND_URL: ${APP_FRONTEND_URL:-http://localhost:8080}
       UPSTOX_REDIRECT_URI: ${UPSTOX_REDIRECT_URI:-http://localhost:8080/api/upstox/callback}
     volumes:

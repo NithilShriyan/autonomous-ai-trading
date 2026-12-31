@@ -567,3 +567,26 @@ def test_empty_positions_and_order_book_are_empty_lists(monkeypatch):
 
     assert client.get_positions() == []
     assert client.get_order_book() == []
+
+
+@pytest.mark.parametrize("status,filled", [("rejected", 0), ("cancelled", 2)])
+def test_rejected_or_partial_buy(tmp_path, status, filled):
+    class Broker(FakeOrderBroker):
+        def place_limit(self, **kwargs):
+            order_id = super().place_limit(**kwargs)
+            self.orders[-1].update(status=status, filledshares=str(filled))
+            return order_id
+
+    engine = AngelOneLiveEngine(
+        Broker(), AngelOneMarketFeed.__new__(AngelOneMarketFeed), live_settings(),
+        live_runner(tmp_path), live_strategy(), sleep=lambda _s: None,
+        now=lambda: datetime(2026, 12, 31, 10, 0, tzinfo=IST),
+    )
+    instrument = NSEEquityInstrument(symbol="SBIN-EQ", token="3045", tick_size=Decimal("0.05"))
+    engine.instruments["SBIN-EQ"] = instrument
+    engine._submit(kind="BUY", instrument=instrument, quantity=5, price=Decimal("100"),
+                   variety="NORMAL", trigger=None)
+
+    position = engine.state["position"]
+    assert (position["quantity"] if position else 0) == filled
+    assert engine.state["halted"] == "BROKER_ORDER_NOT_FILLED"

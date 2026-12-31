@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import time
 from datetime import datetime, time as clock_time
@@ -6,6 +7,8 @@ from pathlib import Path
 
 import httpx
 
+from backend.auto import core
+from backend.live_trading.alerts import start_alerts
 from backend.brokers.angelone import AngelOneClient, AngelOneError
 from backend.core.config import get_settings
 from backend.db.session import SessionLocal
@@ -17,7 +20,6 @@ from backend.live_trading.engine import (
     validate_live_configuration,
 )
 from backend.live_trading.market_feed import AngelOneMarketFeed
-from backend.trading_worker.live_strategy import load_live_strategy
 from backend.trading_worker.persistent_cycle_guard import (
     CycleAlreadyRunning,
     PersistentCycleGuard,
@@ -71,6 +73,7 @@ def main() -> None:
         ],
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    start_alerts(settings)
     client = AngelOneClient(settings)
     broker = AngelOneLiveBroker(client, settings)
 
@@ -87,13 +90,12 @@ def main() -> None:
         print("No order was submitted.")
         return
 
-    strategy = load_live_strategy(runner.strategy_file)
-    validate_live_configuration(settings, runner, strategy)
+    strategy = core.load_active()
     while True:
         now = datetime.now(IST)
         if (
             now.weekday() < 5
-            and clock_time(9, 15) <= now.time() < clock_time(15, 15)
+            and clock_time(9, 30) <= now.time() < clock_time(15, 15)
         ):
             break
         log.info("Waiting for the NSE cash session to open")
@@ -101,6 +103,21 @@ def main() -> None:
     _prepare_account(client, settings)
     if not client.connected:
         raise AngelOneError("ANGELONE_NOT_CONNECTED")
+    picks = core.scan(
+        core.fetch(client, settings, runner.state_dir, 5),
+        strategy, settings.max_live_order_value, len(core.UNIVERSE))
+    # Watch every stock all day, the strongest at startup first.
+    symbols = [pick["symbol"] for pick in picks]
+    symbols += [s for s in core.UNIVERSE if s not in symbols]
+    saved = Path(runner.state_dir) / "state.json"
+    if saved.exists():  # keep watching anything already held or pending
+        state = json.loads(saved.read_text())
+        for item in (state.get("position"), state.get("pending")):
+            if item and item["symbol"] not in symbols:
+                symbols.append(item["symbol"])
+    strategy = strategy.model_copy(update={"symbols": symbols})
+    validate_live_configuration(settings, runner, strategy)
+    log.info("Watchlist: %s", ", ".join(symbols))
     instruments = broker.resolve_instruments(
         strategy.symbols,
         Path(runner.state_dir),

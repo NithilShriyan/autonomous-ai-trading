@@ -51,6 +51,15 @@ export default function AngelOnePanel() {
   const [quote, setQuote] = useState<Record<string, unknown> | null>(null);
   const [chartError, setChartError] = useState("");
 
+  const [trades, setTrades] = useState<{ symbol: string; entry: number; exit: number; opened_at: string; closed_at: string }[]>([]);
+  useEffect(() => {
+    if (!adminToken || !instrument) return;
+    fetch(`${import.meta.env.VITE_API_URL ?? ""}/api/auto/history`, { headers: { Authorization: `Bearer ${adminToken}` } })
+      .then((r) => r.json())
+      .then((r) => setTrades((r.trades ?? []).filter((t: { symbol: string }) => t.symbol === instrument.tradingsymbol)))
+      .catch(() => setTrades([]));
+  }, [adminToken, instrument, candles]);
+
   const connected = Boolean(status?.connected);
 
   const loadChart = useCallback(
@@ -466,6 +475,7 @@ export default function AngelOnePanel() {
         )}
         <div className="mt-4">
           <AngelOneChart
+            trades={trades}
             candles={connected ? candles : []}
             viewKey={`${instrument?.symboltoken}-${interval}`}
           />

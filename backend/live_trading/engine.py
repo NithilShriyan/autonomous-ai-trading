@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from backend.auto.core import record_trade
 from backend.brokers.angelone import AngelOneError
 from backend.core.config import Settings
 from backend.live_trading.broker import (
@@ -484,6 +485,11 @@ class AngelOneLiveEngine:
             return
         for symbol in self.strategy.symbols:
             instrument = self.instruments[symbol]
+            minutes = 5 if self.strategy.timeframe == "FIVE_MINUTE" else 15
+            closed = now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % minutes + minutes)
+            if self.state["last_candle"].get(symbol) == closed.isoformat():
+                continue  # already evaluated this candle
+            self.sleep(0.4)  # candle API rate limit
             candles = self.broker.client.get_candles(
                 exchange="NSE",
                 symbol_token=instrument.token,
@@ -609,6 +615,10 @@ class AngelOneLiveEngine:
             quantity -= 1
         if not risk.approved or quantity < 1:
             log.info("Entry rejected by independent risk controls: %s", risk.reason)
+            return
+        gain = (limit_price - stop_price) * self.strategy.target_r_multiple * quantity
+        if gain <= 2 * self.runner.estimated_round_trip_cost:
+            log.info("Entry skipped: target gain does not cover twice the charges")
             return
         positions = self._open_intraday_positions(self.broker.get_positions())
         active_orders = [
@@ -992,8 +1002,10 @@ class AngelOneLiveEngine:
                 "stop_price": str(stop),
                 "target_price": str(target),
                 "stop_order_id": None,
+                "opened_at": self.now().isoformat(),
             }
             self.state["trades"] += 1
+            log.warning("BOUGHT %s x%s at %s", order["symbol"], filled, price)
         elif order["kind"] == "SELL":
             position = self.state["position"]
             if position is None or filled > int(position["quantity"]):
@@ -1006,6 +1018,18 @@ class AngelOneLiveEngine:
                 ) * filled
             )
             position["quantity"] -= filled
+            log.warning("SOLD %s x%s at %s", position["symbol"], filled, price)
+            cost = self.runner.estimated_round_trip_cost if position["quantity"] == 0 else Decimal("0")
+            try:  # history must never interrupt order handling
+                record_trade({
+                    "symbol": position["symbol"], "quantity": filled,
+                    "entry": float(position["entry_price"]), "exit": float(price),
+                    "pnl": float((price - Decimal(position["entry_price"])) * filled - cost),
+                    "strategy": self.strategy.name,
+                    "opened_at": position.get("opened_at"), "closed_at": self.now().isoformat(),
+                })
+            except Exception:
+                log.error("Trade history write failed", exc_info=True)
             if position["quantity"] == 0:
                 self.state["estimated_costs"] = str(
                     Decimal(self.state["estimated_costs"])

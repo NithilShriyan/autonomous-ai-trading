@@ -8,6 +8,7 @@ from backend.api.angelone_routes import router as angelone_router
 from backend.api.research_routes import router as research_router
 from backend.api.upstox_routes import router as upstox_router
 from backend.api.routes import router
+from backend.api.auto_routes import router as auto_router
 from backend.brokers.models import LiveOrderApprovalRecord
 from backend.core.config import get_settings
 from backend.db.base import Base
@@ -46,6 +47,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(router)
+app.include_router(auto_router)
 app.include_router(upstox_router)
 app.include_router(angelone_router)
 app.include_router(research_router)

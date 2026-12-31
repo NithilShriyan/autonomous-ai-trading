@@ -1,8 +1,13 @@
 import { useEffect, useRef } from "react";
 import {
   CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
+  createSeriesMarkers,
   createChart,
   type IChartApi,
+  type ISeriesMarkersPluginApi,
+  type Time,
   type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
@@ -15,13 +20,21 @@ const IST_OFFSET_SECONDS = 5.5 * 60 * 60;
 export default function AngelOneChart({
   candles,
   viewKey,
+  trades = [],
 }: {
+  trades?: { entry: number; exit: number; opened_at: string; closed_at: string }[];
   candles: Candle[];
   viewKey: string;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const series = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const extras = useRef<{
+    volume: ISeriesApi<"Histogram">;
+    fast: ISeriesApi<"Line">;
+    slow: ISeriesApi<"Line">;
+    markers: ISeriesMarkersPluginApi<Time>;
+  } | null>(null);
   const fittedView = useRef("");
 
   useEffect(() => {
@@ -42,6 +55,14 @@ export default function AngelOneChart({
       wickDownColor: "#ef4444",
       borderVisible: false,
     });
+    const volume = created.addSeries(HistogramSeries, { priceScaleId: "vol", color: "#334155" });
+    volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    extras.current = {
+      volume,
+      fast: created.addSeries(LineSeries, { color: "#38bdf8", lineWidth: 1, title: "EMA 9" }),
+      slow: created.addSeries(LineSeries, { color: "#f59e0b", lineWidth: 1, title: "EMA 21" }),
+      markers: createSeriesMarkers(series.current),
+    };
     return () => {
       created.remove();
       chart.current = null;
@@ -61,12 +82,31 @@ export default function AngelOneChart({
         close,
       }))
     );
+    const times = candles.map(([t]) => (Math.floor(Date.parse(t) / 1000) + IST_OFFSET_SECONDS) as UTCTimestamp);
+    const ema = (period: number) => {
+      let value = candles[0]?.[4] ?? 0;
+      return candles.map((c, i) => ({ time: times[i], value: (value += (2 / (period + 1)) * (c[4] - value)) }));
+    };
+    extras.current?.volume.setData(candles.map((c, i) => ({ time: times[i], value: c[5] })));
+    extras.current?.fast.setData(ema(9));
+    extras.current?.slow.setData(ema(21));
+    // Snap each fill to the candle that contains it.
+    const at = (stamp: string) => times.filter((t) => t <= Date.parse(stamp) / 1000 + IST_OFFSET_SECONDS).at(-1);
+    extras.current?.markers.setMarkers(
+      trades
+        .flatMap((t) => [
+          { time: at(t.opened_at), position: "belowBar" as const, shape: "arrowUp" as const, color: "#22c55e", text: `B ${t.entry}` },
+          { time: at(t.closed_at), position: "aboveBar" as const, shape: "arrowDown" as const, color: "#ef4444", text: `S ${t.exit}` },
+        ])
+        .flatMap((m) => (m.time === undefined ? [] : [{ ...m, time: m.time }]))
+        .sort((a, b) => a.time - b.time)
+    );
     // Fit only for a new stock or interval, so refreshes keep the user's zoom.
     if (candles.length && fittedView.current !== viewKey) {
       chart.current?.timeScale().fitContent();
       fittedView.current = viewKey;
     }
-  }, [candles, viewKey]);
+  }, [candles, viewKey, trades]);
 
   return <div ref={container} className="h-96 w-full" />;
 }

@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     angelone_order_tag_schema_confirmed: bool = False
     angelone_stop_order_schema_confirmed: bool = False
     app_admin_token: str | None = None
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: str | None = None
 
     upstox_client_id: str | None = None
     upstox_client_secret: str | None = None

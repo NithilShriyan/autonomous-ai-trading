@@ -26,6 +26,9 @@ class LiveStrategyConfig(BaseModel):
     exchange: Literal["NSE"] = "NSE"
     symbols: list[str] = Field(default_factory=list, max_length=25)
     timeframe: Literal["FIVE_MINUTE", "FIFTEEN_MINUTE"] = "FIVE_MINUTE"
+    kind: Literal["ema", "breakout"] = "ema"
+    breakout_lookback: int = Field(default=20, ge=5, le=60)
+    volume_multiplier: Decimal = Field(default=Decimal("1.5"), ge=1, le=10)
     ema_fast_period: int = Field(default=9, ge=2, le=50)
     ema_slow_period: int = Field(default=21, ge=3, le=100)
     rsi_period: int = Field(default=14, ge=2, le=50)
@@ -106,6 +109,7 @@ def evaluate_signal(
     interval = timedelta(minutes=INTERVAL_MINUTES[config.timeframe])
     completed: list[tuple[datetime, Decimal, Decimal, Decimal]] = []
     previous_timestamp: datetime | None = None
+    volumes: list[Decimal] = []
     for row in candles:
         if len(row) != 6:
             raise ValueError("CANDLE_ROW_INVALID")
@@ -121,6 +125,7 @@ def evaluate_signal(
         previous_timestamp = timestamp
         if timestamp + interval <= local_now:
             completed.append((timestamp, high, low, close))
+            volumes.append(Decimal(str(row[5])))
 
     if has_open_position and local_now.time() >= config.square_off_at:
         return StrategySignal("SELL", "INTRADAY_SQUARE_OFF")
@@ -154,6 +159,21 @@ def evaluate_signal(
     fast_before = _ema(closes[:-1], config.ema_fast_period)
     slow_before = _ema(closes[:-1], config.ema_slow_period)
     rsi_now = _rsi(closes, config.rsi_period)
+
+    if config.kind == "breakout":
+        if has_open_position:
+            return StrategySignal("HOLD", "POSITION_RULES_UNCHANGED")
+        n = config.breakout_lookback
+        if len(completed) <= n or local_now.time() >= config.no_new_entries_after:
+            return StrategySignal("NO_TRADE", "ENTRY_RULES_NOT_MET")
+        high = max(bar[1] for bar in completed[-n-1:-1])
+        average = sum(volumes[-n-1:-1]) / n
+        price = closes[-1]
+        if price <= high or volumes[-1] <= config.volume_multiplier * average:
+            return StrategySignal("NO_TRADE", "ENTRY_RULES_NOT_MET")
+        stop = price * (1 - config.stop_loss_percent / 100)
+        return StrategySignal("BUY", "VOLUME_BREAKOUT", reference_price=price, stop_loss=stop,
+                              target=price + (price - stop) * config.target_r_multiple)
 
     if has_open_position:
         if (

@@ -1,11 +1,13 @@
+from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from backend.api.angelone_routes import _require_admin, angelone
 from backend.auto import core
+from backend.auto.signals import detect
 from backend.brokers.angelone import AngelOneError
 from backend.core.config import get_settings
 from backend.live_trading.config import LiveRunnerConfig
-from backend.trading_worker.live_strategy import LiveStrategyConfig
+from backend.trading_worker.live_strategy import IST, LiveStrategyConfig
 
 router = APIRouter(prefix="/api/auto", tags=["Auto trading"], dependencies=[Depends(_require_admin)])
 
@@ -64,3 +66,7 @@ def generate():
 @router.get("/history")
 def history():
     return core.history()
+
+@router.post("/signals")
+def signals():
+    return _guard(lambda: detect(_data(5), datetime.now(IST)))

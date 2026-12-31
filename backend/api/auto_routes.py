@@ -45,6 +45,8 @@ def activate(strategy_id: int):
     return {"active": strategy_id}
 
 def _data(days):
+    if not angelone.connected and angelone.automatic_login_configured:
+        angelone.login_from_settings()
     return core.fetch(angelone, get_settings(), LiveRunnerConfig().state_dir, days)
 
 @router.post("/scan")

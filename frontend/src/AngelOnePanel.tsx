@@ -28,7 +28,7 @@ const rupees = (value: unknown): string =>
         currency: "INR",
       }).format(Number(value));
 
-export default function AngelOnePanel() {
+export default function AngelOnePanel({ token }: { token: string }) {
   const [status, setStatus] = useState<AngelOneStatus | null>(null);
   const [profile, setProfile] = useState<AngelOneProfile | null>(null);
   const [accountData, setAccountData] = useState<{
@@ -36,7 +36,7 @@ export default function AngelOnePanel() {
     positions: Record<string, unknown>[];
     orders: Record<string, unknown>[];
   } | null>(null);
-  const [adminToken, setAdminToken] = useState("");
+  const [adminToken, setAdminToken] = useState(token);
   const [clientCode, setClientCode] = useState("");
   const [pin, setPin] = useState("");
   const [totp, setTotp] = useState("");

@@ -2,9 +2,9 @@
 
 ## Current phase
 
-**HMM build prompt Phase 2** is implemented and validated locally; its changes are
-not yet committed or pushed. Phase 1 is on GitHub `main` in commit `3a39719`.
-Phase 0 is complete on `main` (`0d422db`, followed by handover commit `8db401b`).
+**HMM build prompt Phase 2** is implemented, validated, and pushed to GitHub `main` in
+commit `2101e5f`. Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
+`main` (`0d422db`, followed by handover commit `8db401b`).
 Do not start Phase 3 in the same change.
 
 ## Owner decisions and non-negotiable safety
@@ -114,6 +114,6 @@ Do not start Phase 3 in the same change.
 
 ## Next phase
 
-After Phase 2 is pushed, Phase 3 is allocation and separate DELIVERY/INTRADAY
-backtests from sections 5 and 11 of `docs/HMM_BUILD_PROMPT.md`. Stop for the owner's
-approval of each product as required by the phase gate.
+Phase 3 is allocation and separate DELIVERY/INTRADAY backtests from sections 5 and 11
+of `docs/HMM_BUILD_PROMPT.md`. Stop for the owner's approval of each product as
+required by the phase gate.

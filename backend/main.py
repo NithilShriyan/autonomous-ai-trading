@@ -20,6 +20,7 @@ async def lifespan(_app: FastAPI):
     if settings.environment != "production":
         import backend.db.models
         import backend.auto.core
+        import backend.market_data.models
         import backend.trading_worker.cycle_state_models
         import backend.trading_worker.instrument_binding_models
 

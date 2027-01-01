@@ -2,8 +2,9 @@
 
 ## Current phase
 
-**HMM build prompt Phase 0** (the audit report's Phase 2) is implemented, validated, and
-pushed to GitHub `main` in commit `0d422db`. Do not start Phase 1 in the same change.
+**HMM build prompt Phase 1** is implemented and validated locally; it is ready for the
+requested commit/push to `main`. Phase 0 is complete on `main` (`0d422db`, followed by
+handover commit `8db401b`). Do not start Phase 2 in the same change.
 
 ## Owner decisions and non-negotiable safety
 
@@ -30,7 +31,7 @@ pushed to GitHub `main` in commit `0d422db`. Do not start Phase 1 in the same ch
   `backend/auto/core.py` now relies on migrations.
 - Updated app documentation and removed the obsolete Upstox callback comment.
 
-## Validation gate
+## Phase 0 validation
 
 - Full backend test suite: **165 passed**, one upstream Starlette/httpx deprecation
   warning.
@@ -40,6 +41,36 @@ pushed to GitHub `main` in commit `0d422db`. Do not start Phase 1 in the same ch
 - Docker Compose configuration and `git diff --check`: **passed**.
 - Credential-assignment scan found none in tracked source; `.env` and `trading.db`
   are not changed.
+
+## Phase 1 outcomes
+
+- Added validated, non-secret HMM settings in `config/settings.yaml` and
+  `backend/core/trading_settings.py`; credentials remain environment-only.
+- Kept the watchlist empty and live mode disabled. The capital value is a documented
+  placeholder, and the risk-free rate remains unset pending verification of the
+  current RBI 91-day T-bill yield. These HMM settings are not wired into live execution.
+- Added causal OHLCV regime features with trailing rolling standardization and an ETF
+  volume-source option for zero-volume index data.
+- Added an idempotent SQLite OHLCV repository and additive `market_bars` migration.
+- Added the root worker entry point, packaged `config/` and `main.py` in the backend
+  image, and made the compose worker command explicit. Live profile and live flags
+  remain off by default.
+- `.gitignore` already ignores `config/credentials.yaml` and `*.pkl`; `.dockerignore`
+  excludes credentials and model files from the image context.
+
+## Phase 1 validation gate
+
+- Focused settings/features/storage/database tests: **13 passed**.
+- Full backend test suite: **176 passed**, one upstream Starlette/httpx deprecation
+  warning.
+- Frontend production build: **passed**.
+- Fresh Alembic upgrade and `alembic check`: **passed**.
+- Upgrade and `alembic check` on a disposable copy of the tracked database: **passed**;
+  the original database was unchanged.
+- Docker Compose configuration and `git diff --check`: **passed**.
+- Docker image build could not be run because the local Docker Engine daemon is not
+  available. Do not report the image build as verified.
+- Final diff reviewed; do not treat the unbuilt image as deployment-verified.
 
 ## Known limitations
 
@@ -52,7 +83,5 @@ pushed to GitHub `main` in commit `0d422db`. Do not start Phase 1 in the same ch
 
 ## Next phase
 
-After Phase 0 is validated, committed, and pushed, Phase 1 covers packaging/repository
-configuration from `docs/HMM_BUILD_PROMPT.md`: credential/model ignore rules,
-Docker build context, and the `live-trader` compose command. Continue one phase at a
-time and update this handover after each verified commit.
+After Phase 1 passes its final test gate and is pushed, Phase 2 is the HMM engine from
+section 4 of `docs/HMM_BUILD_PROMPT.md`. Phase 1 does not implement or train an HMM.

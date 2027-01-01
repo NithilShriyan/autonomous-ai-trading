@@ -23,6 +23,7 @@ from backend.db.base import Base
 from backend.trading_worker import instrument_binding_models
 from backend.trading_worker import cycle_state_models
 import backend.db.models
+from backend.market_data import models as market_data_models
 from backend.brokers import models as live_order_models
 import backend.auto.core
 

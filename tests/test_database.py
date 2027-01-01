@@ -6,6 +6,7 @@ from backend.db.models import (
     GeneratedStrategy,
     StrategyVersion,
 )
+from backend.market_data.models import MarketBar
 
 
 def test_database_tables():
@@ -19,6 +20,7 @@ def test_database_tables():
     assert "strategy_versions" in tables
     assert "trades" in tables
     assert "backtest_results" in tables
+    assert "market_bars" in tables
 
     engine.dispose()
 

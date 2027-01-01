@@ -11,6 +11,8 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY alembic.ini .
 COPY backend ./backend
+COPY config ./config
+COPY main.py ./main.py
 COPY migrations ./migrations
 
 RUN groupadd --system --gid 10001 app \

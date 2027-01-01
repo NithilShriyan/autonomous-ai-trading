@@ -52,6 +52,14 @@ The Angel One API exposes authenticated account and market-data endpoints.
 Historical strategy research uses Angel One candles and an NSE instrument
 mapping; it is not an order path.
 
+The non-secret HMM configuration is documented in `config/settings.yaml` and
+validated with `backend.core.trading_settings.load_trading_settings()`.
+Credentials remain environment-only; `config/credentials.yaml` is ignored and
+excluded from Docker build contexts. The watchlist is intentionally empty until
+symbols are selected for the account. The sample capital is only a placeholder,
+and the risk-free rate is unset until the current RBI 91-day T-bill yield is
+verified. These HMM settings are not yet connected to the live worker.
+
 ## Docker Compose
 
 Compose runs one API, one frontend, and a persistent SQLite volume. The API

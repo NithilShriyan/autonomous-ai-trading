@@ -33,7 +33,7 @@ services:
     build:
       context: .
       dockerfile: backend.Dockerfile
-    command: ["python", "-m", "backend.live_trading"]
+    command: ["python", "main.py", "run"]
     env_file:
       - path: .env
         required: false

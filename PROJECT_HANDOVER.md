@@ -92,21 +92,22 @@ Do not start Phase 3 in the same change.
   diagnostics. Candidates are rejected when they fail convergence checks, have a
   non-positive-definite covariance, or assign fewer than 28 bars to any state.
 - Added a normalized log-space forward filter that avoids `predict()` and
-  `predict_proba()`, with append-only caching and tests that compare probabilities
-  before and after appending future bars.
+  `predict_proba()`, with append-only caching. The no-look-ahead regression separately
+  recomputes short and extended OHLCV features and compares feature rows, filtered
+  probabilities, and the regime at the cutoff.
 - Added expected return/volatility regime metadata, display labels, three-bar change
   confirmation, transition sizing, flicker/uncertainty state, retraining-age checks,
   and atomic trusted-local model artifact persistence.
 - Delivery training requires 504 usable daily bars; intraday requires 9,450 five-minute
-  bars. `fit()` consumes caller-supplied features and returns; it does not retrieve or
-  prepare broker history.
+  bars, and both product training paths are covered. `fit()` consumes caller-supplied
+  features and returns; it does not retrieve or prepare broker history.
 - Live mode remains disabled, and no worker, broker, dashboard, or cloud integration
   was added.
 
 ## Phase 2 validation gate
 
-- Focused HMM engine tests: **11 passed**.
-- Full Python test suite: **187 passed**.
+- Focused HMM engine tests: **12 passed**.
+- Full Python test suite: **188 passed**.
 - The tests emit upstream Starlette/httpx and hmmlearn/NumPy deprecation warnings; no
   test failures remain.
 - No live account, order, worker, cloud, Docker image, or frontend build was exercised

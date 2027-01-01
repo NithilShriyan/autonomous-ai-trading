@@ -10,7 +10,10 @@ from hmmlearn.hmm import GaussianHMM
 
 from backend.core.trading_settings import TradingSettings
 from backend.market_regime import hmm_engine
-from backend.market_regime.feature_engineering import FEATURE_COLUMNS
+from backend.market_regime.feature_engineering import (
+    FEATURE_COLUMNS,
+    create_regime_features,
+)
 from backend.market_regime.hmm_engine import (
     HMMRegimeEngine,
     NoValidHMMCandidateError,
@@ -64,7 +67,7 @@ class FakeGaussianHMM:
         raise AssertionError("Smoothed posterior must not be used")
 
 
-def make_features(count=600):
+def make_features(count=600, freq="D"):
     rng = np.random.default_rng(17)
     values = rng.normal(0, 0.15, size=(count, len(FEATURE_COLUMNS)))
     values[:, 0] = np.tile(np.linspace(-2, 2, 20), count // 20 + 1)[:count]
@@ -73,7 +76,7 @@ def make_features(count=600):
         index=pd.date_range(
             "2025-01-01",
             periods=count,
-            freq="D",
+            freq=freq,
             tz="UTC",
         ),
         columns=FEATURE_COLUMNS,
@@ -164,13 +167,26 @@ def test_intraday_training_requires_six_months_of_five_minute_bars(
             timeframe="5m",
         )
 
+    intraday_features = make_features(9450, freq="5min")
     accepted = engine._training_data(
-        make_features(9450),
+        intraday_features,
         np.zeros(9450),
         "INTRADAY",
         "5m",
     )
     assert accepted[0].shape == (9450, len(FEATURE_COLUMNS))
+    settings = TradingSettings.model_validate(
+        {"hmm": {"n_candidates": 3, "n_init": 1}}
+    )
+    intraday_engine = HMMRegimeEngine(settings).fit(
+        intraday_features,
+        np.zeros(9450),
+        product="INTRADAY",
+        timeframe="5m",
+    )
+    assert intraday_engine.product == "INTRADAY"
+    assert intraday_engine.timeframe == "5m"
+    assert intraday_engine.training_metadata["state_count"] in (3, 4, 5)
 
 
 def test_forward_filter_is_invariant_to_appended_future_bars(
@@ -203,6 +219,72 @@ def test_forward_filter_is_invariant_to_appended_future_bars(
         rtol=0,
         atol=1e-12,
     )
+
+
+def test_regime_at_cutoff_is_unchanged_by_future_market_bars(
+    fake_model_factory,
+):
+    bar_count = 1250
+    steps = np.arange(bar_count)
+    close = 100 + steps * 0.025 + np.sin(steps / 7)
+    timestamps = pd.date_range(
+        "2023-01-01",
+        periods=bar_count,
+        freq="D",
+        tz="UTC",
+    )
+    bars = pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": close - 0.1,
+            "high": close + 1,
+            "low": close - 1,
+            "close": close,
+            "volume": 1000 + steps % 31,
+        }
+    )
+    cutoff = 1150
+    short_features = create_regime_features(bars.iloc[:cutoff]).dropna()
+    extended_features = create_regime_features(bars).dropna()
+    extended_prefix = extended_features.loc[short_features.index]
+    pd.testing.assert_frame_equal(short_features, extended_prefix)
+
+    raw_returns = pd.Series(
+        np.log(close),
+        index=timestamps,
+    ).diff()
+    fitted = HMMRegimeEngine().fit(
+        short_features,
+        raw_returns.reindex(short_features.index),
+    )
+
+    short_engine = HMMRegimeEngine()
+    extended_engine = HMMRegimeEngine()
+    for engine in (short_engine, extended_engine):
+        engine.model = fitted.model
+        engine.training_metadata = fitted.training_metadata
+        engine._label_by_state = fitted._label_by_state.copy()
+    short_probabilities = short_engine.predict_regime_proba(short_features)
+    extended_probabilities = extended_engine.predict_regime_proba(
+        extended_features
+    )
+    np.testing.assert_allclose(
+        short_probabilities[-1],
+        extended_probabilities[len(short_features) - 1],
+        rtol=0,
+        atol=1e-12,
+    )
+
+    cutoff_timestamp = short_features.index[-1].to_pydatetime()
+    short_state = short_engine.update_regime_state(
+        short_probabilities[-1],
+        cutoff_timestamp,
+    )
+    extended_state = extended_engine.update_regime_state(
+        extended_probabilities[len(short_features) - 1],
+        cutoff_timestamp,
+    )
+    assert short_state == extended_state
 
 
 def test_forward_filter_cache_processes_only_appended_rows(fake_model_factory):

@@ -14,6 +14,17 @@ const HELP: Record<string, string> = {
 type Pick = { symbol: string; distance_percent: number; volume_ratio: number };
 const button = "rounded-lg px-4 py-2 font-medium disabled:opacity-50 ";
 
+function downloadCsv(trades: Trade[]) {
+  const keys = Object.keys(trades[0]) as (keyof Trade)[];
+  const cell = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+  const csv = [keys.join(","), ...trades.map((t) => keys.map((k) => cell(t[k])).join(","))].join("\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  link.download = "trade-history.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 export default function AutoPanel({ token, page }: { token: string; page: string }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [note, setNote] = useState("Ready. Scans need an Angel One connection.");
@@ -96,7 +107,8 @@ export default function AutoPanel({ token, page }: { token: string; page: string
       {past && page === "history" && (
         <div className={card + " text-sm"}>
           <p><b>Current strategy:</b> {past.active ? `${past.active.name} (${past.active.kind}, stop ${past.active.stop_loss_percent}%, target ${past.active.target_r_multiple}R)` : "none activated"}</p>
-          <p><b>Performance:</b> {past.summary.count} exits, net ₹{past.summary.net}, {past.summary.win_rate}% wins, max drawdown ₹{past.summary.max_drawdown}</p>
+          <p><b>Performance:</b> {past.summary.count} exits, net ₹{past.summary.net}, {past.summary.win_rate}% wins, max drawdown ₹{past.summary.max_drawdown}, profit factor {past.summary.profit_factor ?? "n/a"}, average per exit ₹{past.summary.expectancy}</p>
+          <button disabled={!past.trades.length} className={button + "bg-slate-700"} onClick={() => downloadCsv(past.trades)}>Export CSV</button>
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead className="text-slate-400"><tr>{["Closed", "Stock", "Qty", "Entry", "Exit", "P&L", "Strategy"].map((h) => <th key={h} className="pr-3">{h}</th>)}</tr></thead>

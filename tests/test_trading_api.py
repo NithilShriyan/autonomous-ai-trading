@@ -1,5 +1,7 @@
+import pytest
 from fastapi.testclient import TestClient
 
+from backend.api.angelone_routes import _require_admin
 from backend.main import app
 
 
@@ -51,3 +53,9 @@ def test_market_regime_endpoint():
 
     assert response.status_code == 200
     assert response.json()["data_source"] == "SIMULATED"
+
+@pytest.fixture(autouse=True)
+def signed_in():
+    app.dependency_overrides[_require_admin] = lambda: None
+    yield
+    app.dependency_overrides.pop(_require_admin, None)

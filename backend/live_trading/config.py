@@ -1,4 +1,4 @@
-from datetime import time
+from datetime import date, time
 from decimal import Decimal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,6 +30,12 @@ class LiveRunnerConfig(BaseSettings):
         allow_inf_nan=False,
     )
 
+    holidays: str = ""  # comma-separated YYYY-MM-DD, from the NSE holiday circular
+
+    @property
+    def holiday_dates(self) -> set[date]:
+        return {date.fromisoformat(d.strip()) for d in self.holidays.split(",") if d.strip()}
+
     @model_validator(mode="after")
     def validate_session_times(self):
         if not (
@@ -40,4 +46,5 @@ class LiveRunnerConfig(BaseSettings):
             <= time(15, 15)
         ):
             raise ValueError("ANGELONE_SESSION_TIMES_INVALID")
+        self.holiday_dates  # a mistyped date must fail at startup
         return self

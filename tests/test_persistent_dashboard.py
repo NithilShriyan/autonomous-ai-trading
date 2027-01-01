@@ -10,6 +10,7 @@ import backend.db.models
 import backend.paper_trading.execution_ledger_models
 import backend.paper_trading.persistence_models
 import backend.trading_worker.instrument_binding_models
+from backend.api.angelone_routes import _require_admin
 from backend.db.base import Base
 from backend.db.session import get_db
 from backend.main import app
@@ -79,6 +80,7 @@ def test_dashboard_reads_persistent_paper_account_and_emergency_stop():
         account_id = account.id
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[_require_admin] = lambda: None
     try:
         with TestClient(app) as client:
             account_response = client.get("/api/account")
@@ -106,4 +108,5 @@ def test_dashboard_reads_persistent_paper_account_and_emergency_stop():
             assert lock.reason == "EMERGENCY_STOP"
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(_require_admin, None)
         engine.dispose()

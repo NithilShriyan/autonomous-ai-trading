@@ -138,7 +138,14 @@ def backtest(data: dict, c: LiveStrategyConfig) -> dict:
             taken.append(result)
             free_at, per_day[day] = closed, per_day.get(day, 0) + 1
     returns = taken
-    return {"trades": len(returns), "net_percent": round(sum(returns), 2),
+    total = peak = drawdown = 0.0
+    for r in returns:  # closed-trade equity, in percent of position size
+        total += r; peak = max(peak, total); drawdown = max(drawdown, peak - total)
+    loss = -sum(r for r in returns if r < 0)
+    return {"max_drawdown_percent": round(drawdown, 2),
+            "profit_factor": round(sum(r for r in returns if r > 0) / loss, 2) if loss else None,
+            "expectancy_percent": round(total / len(returns), 3) if returns else 0,
+            "trades": len(returns), "net_percent": round(sum(returns), 2),
             "win_rate": round(100 * sum(r > 0 for r in returns) / len(returns), 1) if returns else 0}
 
 def generate(data: dict) -> tuple[LiveStrategyConfig, dict]:
@@ -178,6 +185,8 @@ def history() -> dict:
     Base.metadata.create_all(engine, tables=[AutoTrade.__table__])
     with SessionLocal() as db:
         trades = [r.data for r in db.scalars(select(AutoTrade).order_by(AutoTrade.id))]
+    wins = sum(t["pnl"] for t in trades if t["pnl"] > 0)
+    losses = -sum(t["pnl"] for t in trades if t["pnl"] < 0)
     total = peak = drawdown = 0.0
     for t in trades:
         total += t["pnl"]; peak = max(peak, total); drawdown = max(drawdown, peak - total)
@@ -185,4 +194,6 @@ def history() -> dict:
     return {"trades": trades, "active": active[0]["config"] if active else None,
             "summary": {"count": len(trades), "net": round(total, 2),
                         "win_rate": round(100 * sum(t["pnl"] > 0 for t in trades) / len(trades), 1) if trades else 0,
-                        "max_drawdown": round(drawdown, 2)}}
+                        "max_drawdown": round(drawdown, 2),
+                        "profit_factor": round(wins / losses, 2) if losses else None,
+                        "expectancy": round(total / len(trades), 2) if trades else 0}}

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from backend.api.angelone_routes import _require_admin
 from backend.api.state import get_or_create_paper_account
 from backend.db.session import get_db
 from backend.discovery.generator import AutonomousStrategyGenerator
@@ -22,7 +23,8 @@ from backend.paper_trading.repository import PaperTradingRepository
 from backend.paper_trading.safety_lock import PaperTradingSafetyLock
 
 
-router = APIRouter(prefix="/api", tags=["Trading Research"])
+router = APIRouter(prefix="/api", tags=["Trading Research"],
+                   dependencies=[Depends(_require_admin)])
 
 
 class MarketRegimeRequest(BaseModel):

@@ -474,6 +474,7 @@ class AngelOneLiveEngine:
             self.state["halted"]
             or stop_requested
             or local_now.weekday() >= 5
+            or local_now.date() in self.runner.holiday_dates
             or not self.runner.entry_start <= local_now.time() < self.runner.entry_end
             or self.state["trades"] >= self.runner.max_trades_per_day
         ):

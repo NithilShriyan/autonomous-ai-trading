@@ -2,8 +2,8 @@
 
 ## Current phase
 
-**HMM build prompt Phase 0** (the audit report's Phase 2) is implemented and validated
-locally. It is ready for its commit/push step; do not start Phase 1 in the same change.
+**HMM build prompt Phase 0** (the audit report's Phase 2) is implemented, validated, and
+pushed to GitHub `main` in commit `0d422db`. Do not start Phase 1 in the same change.
 
 ## Owner decisions and non-negotiable safety
 

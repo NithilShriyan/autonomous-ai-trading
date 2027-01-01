@@ -42,11 +42,15 @@ class HMMSettings(BaseModel):
     n_init: int = Field(default=10, ge=1)
     covariance_type: Literal["full"] = "full"
     min_train_bars: int = Field(default=504, ge=504)
+    min_intraday_train_bars: int = Field(default=9450, ge=9450)
+    min_bars_per_state: int = Field(default=28, ge=1)
+    min_covar: float = Field(default=0.001, gt=0)
     standardization_window: int = Field(default=252, ge=2)
     stability_bars: int = Field(default=3, ge=1)
     flicker_window: int = Field(default=20, ge=2)
     flicker_threshold: int = Field(default=4, ge=1)
     min_confidence: float = Field(default=0.55, gt=0, le=1)
+    max_iter: int = Field(default=500, ge=1)
 
 
 class StrategySettings(BaseModel):

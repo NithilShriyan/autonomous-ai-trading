@@ -2,14 +2,16 @@
 
 The repository includes a separate Angel One worker with LIMIT entry/exit
 orders, broker-side stop-limit orders, persistent order intent, startup
-reconciliation, and a shared cycle lease. It currently trades one deterministic
-EMA/RSI example strategy; the HMM system has not been implemented.
+reconciliation, and a shared cycle lease. It currently uses one deterministic
+EMA/RSI example strategy. The Phase 2 HMM engine is not connected to this worker,
+allocation, backtesting, or the dashboard.
 
 **This worker is not verified for live trading.** No live-account login, order,
 stop, cancellation, or crash-recovery test has been run. The example strategy
 is unvalidated, broker schemas and cost assumptions are unconfirmed, and
-profitability is unknown. Do not enable live flags or start the live profile
-as part of Phase 0. Tests use fakes and never send real orders.
+profitability is unknown. Do not enable live flags or start the live profile.
+HMM training and local tests do not validate or authorize live trading. Tests
+use fakes and never send real orders.
 
 The normal deployment is disabled by default:
 

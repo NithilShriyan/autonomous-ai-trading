@@ -15,11 +15,15 @@ hmm:
   n_init: 10
   covariance_type: full
   min_train_bars: 504
+  min_intraday_train_bars: 9450
+  min_bars_per_state: 28
+  min_covar: 0.001
   standardization_window: 252
   stability_bars: 3
   flicker_window: 20
   flicker_threshold: 4
   min_confidence: 0.55
+  max_iter: 500
 
 strategy:
   low_vol_allocation: 0.95

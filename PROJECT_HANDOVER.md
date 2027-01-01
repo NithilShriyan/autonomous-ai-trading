@@ -2,9 +2,10 @@
 
 ## Current phase
 
-**HMM build prompt Phase 1** is implemented, validated, and pushed to GitHub `main` in
-commit `3a39719`. Phase 0 is complete on `main` (`0d422db`, followed by handover commit
-`8db401b`). Do not start Phase 2 in the same change.
+**HMM build prompt Phase 2** is implemented and validated locally; its changes are
+not yet committed or pushed. Phase 1 is on GitHub `main` in commit `3a39719`.
+Phase 0 is complete on `main` (`0d422db`, followed by handover commit `8db401b`).
+Do not start Phase 3 in the same change.
 
 ## Owner decisions and non-negotiable safety
 
@@ -79,9 +80,40 @@ commit `3a39719`. Phase 0 is complete on `main` (`0d422db`, followed by handover
 - No Azure resources have been deployed or validated.
 - Retained legacy database columns/tables may mention Upstox or paper trading; these
   remain only for stored-schema/data compatibility.
-- Phase 0 does not implement the HMM regime trader.
+- The HMM engine is not connected to strategy allocation, backtesting, the dashboard,
+  or the live worker. It does not place or authorize orders.
+- HMM training accepts prepared feature data; fetching, chunking, and preparing
+  historical broker data are not implemented in this phase.
+
+## Phase 2 outcomes
+
+- Added `hmmlearn` Gaussian HMM candidate fitting with full covariance, state counts
+  3–7, 10 initializations per state count, BIC selection, and per-candidate
+  diagnostics. Candidates are rejected when they fail convergence checks, have a
+  non-positive-definite covariance, or assign fewer than 28 bars to any state.
+- Added a normalized log-space forward filter that avoids `predict()` and
+  `predict_proba()`, with append-only caching and tests that compare probabilities
+  before and after appending future bars.
+- Added expected return/volatility regime metadata, display labels, three-bar change
+  confirmation, transition sizing, flicker/uncertainty state, retraining-age checks,
+  and atomic trusted-local model artifact persistence.
+- Delivery training requires 504 usable daily bars; intraday requires 9,450 five-minute
+  bars. `fit()` consumes caller-supplied features and returns; it does not retrieve or
+  prepare broker history.
+- Live mode remains disabled, and no worker, broker, dashboard, or cloud integration
+  was added.
+
+## Phase 2 validation gate
+
+- Focused HMM engine tests: **11 passed**.
+- Full Python test suite: **187 passed**.
+- The tests emit upstream Starlette/httpx and hmmlearn/NumPy deprecation warnings; no
+  test failures remain.
+- No live account, order, worker, cloud, Docker image, or frontend build was exercised
+  for this HMM-only phase.
 
 ## Next phase
 
-After Phase 1 passes its final test gate and is pushed, Phase 2 is the HMM engine from
-section 4 of `docs/HMM_BUILD_PROMPT.md`. Phase 1 does not implement or train an HMM.
+After Phase 2 is pushed, Phase 3 is allocation and separate DELIVERY/INTRADAY
+backtests from sections 5 and 11 of `docs/HMM_BUILD_PROMPT.md`. Stop for the owner's
+approval of each product as required by the phase gate.

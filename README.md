@@ -2,9 +2,10 @@
 
 FastAPI and React application for Angel One SmartAPI access, strategy research,
 and a separately gated automated execution worker. The current live strategy is
-a deterministic EMA/RSI example; the HMM regime-trading system is not yet
-implemented. Strategy research is historical analysis and does not authorize
-orders.
+a deterministic EMA/RSI example. The Phase 2 HMM engine supports model training,
+causal filtering, and regime-state analysis, but is not connected to allocation,
+backtesting, the dashboard, or the live worker. Strategy research is historical
+analysis and does not authorize orders.
 
 ## Safety defaults
 
@@ -52,13 +53,14 @@ The Angel One API exposes authenticated account and market-data endpoints.
 Historical strategy research uses Angel One candles and an NSE instrument
 mapping; it is not an order path.
 
-The non-secret HMM configuration is documented in `config/settings.yaml` and
-validated with `backend.core.trading_settings.load_trading_settings()`.
-Credentials remain environment-only; `config/credentials.yaml` is ignored and
-excluded from Docker build contexts. The watchlist is intentionally empty until
-symbols are selected for the account. The sample capital is only a placeholder,
-and the risk-free rate is unset until the current RBI 91-day T-bill yield is
-verified. These HMM settings are not yet connected to the live worker.
+The HMM engine and its non-secret configuration are documented in
+`config/settings.yaml`; settings are validated with
+`backend.core.trading_settings.load_trading_settings()`. Credentials remain
+environment-only; `config/credentials.yaml` is ignored and excluded from Docker
+build contexts. The watchlist is intentionally empty until symbols are selected
+for the account. The sample capital is only a placeholder, and the risk-free
+rate is unset until the current RBI 91-day T-bill yield is verified. HMM output
+does not authorize or influence live orders.
 
 ## Docker Compose
 

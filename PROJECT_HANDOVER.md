@@ -3,7 +3,7 @@
 ## Current phase
 
 **HMM build prompt Phase 2** is implemented, validated, and pushed to GitHub `main` in
-commit `2101e5f`. Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
+commit `ff0f9f5`. Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
 `main` (`0d422db`, followed by handover commit `8db401b`).
 Do not start Phase 3 in the same change.
 
@@ -108,9 +108,9 @@ Do not start Phase 3 in the same change.
 
 ## Phase 2 validation gate
 
-- Focused HMM engine tests: **13 passed**, including real `hmmlearn` candidate fitting
-  on synthetic clustered observations.
-- Full Python test suite: **189 passed**.
+- Focused HMM engine tests: **14 passed**, including real `hmmlearn` candidate fitting
+  on synthetic clustered observations and label coverage for 3–7 states.
+- Full Python test suite: **190 passed**.
 - The tests emit upstream Starlette/httpx and hmmlearn/NumPy deprecation warnings; no
   test failures remain.
 - No live account, order, worker, cloud, Docker image, or frontend build was exercised

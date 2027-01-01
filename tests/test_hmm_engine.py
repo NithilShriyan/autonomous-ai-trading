@@ -106,6 +106,10 @@ def test_training_selects_lowest_bic_valid_candidate_and_logs_diagnostics(
     assert engine.training_metadata["converged"] is True
     assert engine.training_metadata["parameter_count"] == _parameter_count(3, 14)
     assert len(engine.training_metadata["candidate_trials"]) == 50
+    assert {
+        trial["state_count"]
+        for trial in engine.training_metadata["candidate_trials"]
+    } == {3, 4, 5, 6, 7}
     assert all(
         trial["bars_per_state"]
         for trial in engine.training_metadata["candidate_trials"]
@@ -124,6 +128,46 @@ def test_training_selects_lowest_bic_valid_candidate_and_logs_diagnostics(
     assert return_labels["BEAR"] <= return_labels["NEUTRAL"]
     assert return_labels["NEUTRAL"] <= return_labels["BULL"]
     assert len(return_means) == 3
+
+
+def test_display_labels_follow_return_rank_for_three_through_seven_states():
+    expected_labels = {
+        3: ("BEAR", "NEUTRAL", "BULL"),
+        4: ("CRASH", "BEAR", "BULL", "EUPHORIA"),
+        5: ("CRASH", "BEAR", "NEUTRAL", "BULL", "EUPHORIA"),
+        6: (
+            "CRASH",
+            "STRONG_BEAR",
+            "WEAK_BEAR",
+            "WEAK_BULL",
+            "STRONG_BULL",
+            "EUPHORIA",
+        ),
+        7: (
+            "CRASH",
+            "STRONG_BEAR",
+            "WEAK_BEAR",
+            "NEUTRAL",
+            "WEAK_BULL",
+            "STRONG_BULL",
+            "EUPHORIA",
+        ),
+    }
+    engine = HMMRegimeEngine()
+
+    for state_count, labels in expected_labels.items():
+        probabilities = np.eye(state_count).repeat(10, axis=0)
+        raw_returns = np.repeat(np.arange(state_count), 10)
+
+        label_by_state, infos = engine._build_regime_infos(
+            probabilities,
+            raw_returns,
+        )
+
+        assert tuple(label_by_state[state_id] for state_id in range(state_count)) == labels
+        assert {
+            info.regime_id: info.regime_name for info in infos
+        } == label_by_state
 
 
 def test_candidates_that_do_not_converge_fail_closed(fake_model_factory):

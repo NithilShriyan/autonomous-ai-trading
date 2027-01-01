@@ -89,8 +89,10 @@ Do not start Phase 3 in the same change.
 
 - Added `hmmlearn` Gaussian HMM candidate fitting with full covariance, state counts
   3–7, 10 initializations per state count, BIC selection, and per-candidate
-  diagnostics. Candidates are rejected when they fail convergence checks, have a
-  non-positive-definite covariance, or assign fewer than 28 bars to any state.
+  diagnostics. Convergence requires a small absolute likelihood delta, including
+  when a candidate reaches `max_iter`. Candidates are rejected when they fail
+  convergence checks, have a non-positive-definite covariance, or assign fewer than
+  28 bars to any state.
 - Added a normalized log-space forward filter that avoids `predict()` and
   `predict_proba()`, with append-only caching. The no-look-ahead regression separately
   recomputes short and extended OHLCV features and compares feature rows, filtered
@@ -106,8 +108,9 @@ Do not start Phase 3 in the same change.
 
 ## Phase 2 validation gate
 
-- Focused HMM engine tests: **12 passed**.
-- Full Python test suite: **188 passed**.
+- Focused HMM engine tests: **13 passed**, including real `hmmlearn` candidate fitting
+  on synthetic clustered observations.
+- Full Python test suite: **189 passed**.
 - The tests emit upstream Starlette/httpx and hmmlearn/NumPy deprecation warnings; no
   test failures remain.
 - No live account, order, worker, cloud, Docker image, or frontend build was exercised

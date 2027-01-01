@@ -27,6 +27,7 @@ from backend.market_regime.models import RegimeInfo
 class FakeMonitor:
     converged = True
     iter = 12
+    history = [-1.0, -0.9995]
 
 
 class FakeGaussianHMM:
@@ -151,6 +152,46 @@ def test_max_iteration_requires_likelihood_tolerance():
 
     model.monitor_.history = [-100.0, -99.9995]
     assert _candidate_converged(model)
+
+    model.monitor_.history = [-99.0, -100.0]
+    assert not _candidate_converged(model)
+
+
+def test_real_hmm_candidate_fitting_selects_valid_model():
+    rng = np.random.default_rng(23)
+    state_ids = np.tile(np.repeat(np.arange(3), 200), 1)
+    observations = rng.normal(
+        0,
+        0.2,
+        size=(len(state_ids), len(FEATURE_COLUMNS)),
+    )
+    observations[:, 0] += np.choose(state_ids, [-2.0, 0.0, 2.0])
+    observations[:, 1] += np.choose(state_ids, [1.0, -1.0, 1.0])
+    timestamps = pd.date_range(
+        "2024-01-01",
+        periods=len(state_ids),
+        freq="D",
+        tz="UTC",
+    )
+    features = pd.DataFrame(
+        observations,
+        index=timestamps,
+        columns=FEATURE_COLUMNS,
+    )
+    returns = pd.Series(
+        np.choose(state_ids, [-0.002, 0.0, 0.002]),
+        index=timestamps,
+    )
+    settings = TradingSettings.model_validate(
+        {"hmm": {"n_candidates": 3, "n_init": 1, "max_iter": 100}}
+    )
+
+    engine = HMMRegimeEngine(settings).fit(features, returns)
+
+    assert engine.training_metadata["converged"]
+    assert len(engine.training_metadata["candidate_trials"]) == 3
+    assert engine.training_metadata["state_count"] in (3, 4, 5)
+    assert min(engine.training_metadata["bars_per_state"]) >= 28
 
 
 def test_intraday_training_requires_six_months_of_five_minute_bars(

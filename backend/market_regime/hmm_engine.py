@@ -64,15 +64,10 @@ def _parameter_count(state_count: int, feature_count: int) -> int:
 def _candidate_converged(model: GaussianHMM) -> bool:
     """Require a convergence criterion, not merely exhaustion of max_iter."""
     monitor = model.monitor_
-    if not monitor.converged:
+    if not monitor.converged or len(monitor.history) < 2:
         return False
-    if monitor.iter < model.n_iter:
-        return True
-    history = monitor.history
-    return (
-        len(history) >= 2
-        and history[-1] - history[-2] < model.tol
-    )
+    likelihood_delta = monitor.history[-1] - monitor.history[-2]
+    return abs(likelihood_delta) < model.tol
 
 
 def _log_emissions(

@@ -7,36 +7,36 @@ from backend.core.config import Settings
 from backend.risk_management.configuration import configured_risk_settings
 
 
-def test_paper_trading_default():
+def test_trading_defaults_to_disabled():
     settings = Settings(_env_file=None)
 
-    assert settings.trading_mode == "PAPER"
+    assert settings.trading_mode == "DISABLED"
     assert settings.live_trading_enabled is False
 
 
-def test_live_trading_blocked():
+def test_auto_trading_blocked_without_explicit_enablement():
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
-            trading_mode="LIVE",
+            trading_mode="AUTO",
         )
 
 
-def test_live_mode_requires_explicit_enablement():
+def test_auto_mode_requires_explicit_enablement():
     settings = Settings(
         _env_file=None,
-        trading_mode="LIVE",
+        trading_mode="AUTO",
         live_trading_enabled=True,
     )
 
     assert settings.live_trading_enabled is True
 
 
-def test_live_order_enablement_is_rejected_in_paper_mode():
-    with pytest.raises(ValidationError, match="TRADING_MODE=LIVE"):
+def test_live_order_enablement_is_rejected_outside_auto_mode():
+    with pytest.raises(ValidationError, match="TRADING_MODE=AUTO"):
         Settings(
             _env_file=None,
-            trading_mode="PAPER",
+            trading_mode="MANUAL",
             live_trading_enabled=True,
         )
 
@@ -65,7 +65,7 @@ def test_infinite_live_order_cap_is_rejected():
         )
 
 
-def test_paper_risk_settings_follow_application_configuration():
+def test_risk_settings_follow_application_configuration():
     settings = Settings(
         _env_file=None,
         initial_capital=12000,

@@ -8,7 +8,7 @@ from backend.core.config import get_settings
 from backend.db.base import Base
 from backend.live_trading.config import LiveRunnerConfig
 from backend.db.models import utc_now
-from backend.db.session import SessionLocal, engine
+from backend.db.session import SessionLocal
 from backend.live_trading.broker import AngelOneLiveBroker
 from backend.trading_worker.live_strategy import IST, LiveStrategyConfig
 
@@ -37,7 +37,6 @@ class AutoStrategy(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 def session():
-    Base.metadata.create_all(engine, tables=[AutoStrategy.__table__])
     return SessionLocal()
 
 def save(config: LiveStrategyConfig, source: str, metrics: dict) -> int:
@@ -177,12 +176,10 @@ class AutoTrade(Base):
     data: Mapped[dict] = mapped_column(JSON)
 
 def record_trade(data: dict) -> None:
-    Base.metadata.create_all(engine, tables=[AutoTrade.__table__])
     with SessionLocal() as db:
         db.add(AutoTrade(data=data)); db.commit()
 
 def history() -> dict:
-    Base.metadata.create_all(engine, tables=[AutoTrade.__table__])
     with SessionLocal() as db:
         trades = [r.data for r in db.scalars(select(AutoTrade).order_by(AutoTrade.id))]
     wins = sum(t["pnl"] for t in trades if t["pnl"] > 0)

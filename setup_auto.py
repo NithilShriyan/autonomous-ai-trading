@@ -1,4 +1,4 @@
-"""One-time setup: writes .env, migrates the database, schedules the worker (Windows)."""
+"""One-time setup: writes a disabled Angel One configuration and migrates the database."""
 import getpass, os, secrets, socket, subprocess, sys, uuid
 from pathlib import Path
 import httpx
@@ -30,24 +30,16 @@ values["ANGELONE_CLIENT_PUBLIC_IP"] = httpx.get("https://api.ipify.org", timeout
 values["ANGELONE_MAC_ADDRESS"] = ":".join(f"{uuid.getnode():012x}"[i:i+2] for i in range(0, 12, 2))
 print("Register this static IP in SmartAPI:", values["ANGELONE_CLIENT_PUBLIC_IP"])
 
-print("\nLive mode places REAL orders. Type YES only if you have confirmed the order-tag and")
-print("stop-loss order formats with Angel One.")
-live = input("Enable live trading? ") == "YES"
-values.update(BROKER="angelone", TRADING_MODE="LIVE" if live else "PAPER")
+values.update(BROKER="angelone", TRADING_MODE="DISABLED")
 for key in ("LIVE_TRADING_ENABLED", "ANGELONE_LIVE_ENABLED",
             "ANGELONE_ORDER_TAG_SCHEMA_CONFIRMED", "ANGELONE_STOP_ORDER_SCHEMA_CONFIRMED"):
-    values[key] = "true" if live else "false"
+    values[key] = "false"
 env.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
 
 if subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"]).returncode:
-    sys.exit("Database upgrade failed. Back up and rename trading.db, then run setup again.")
+    sys.exit("Database upgrade failed. Keep the existing database unchanged and review the error.")
 state = Path(values.get("ANGELONE_STATE_DIR") or "live_data")
 state.mkdir(exist_ok=True)
-(state / "STOP").touch()  # nothing is bought until you press Allow entries
-
-bat = root / "start_worker.bat"
-bat.write_text(f'@echo off\ncd /d "%~dp0"\n"{sys.executable}" -m backend.live_trading\n')
-if os.name == "nt":
-    subprocess.run(["schtasks", "/Create", "/F", "/TN", "TradingWorker", "/TR", f'"{bat}"',
-                    "/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:10"], check=True)
-print("Done. Your APP_ADMIN_TOKEN is in .env")
+(state / "STOP").touch()
+print("Done. Live trading remains disabled. No worker was scheduled or started.")
+print("Your APP_ADMIN_TOKEN is in .env")

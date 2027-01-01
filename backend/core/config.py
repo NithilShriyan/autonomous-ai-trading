@@ -13,9 +13,9 @@ class Settings(BaseSettings):
     ] = "development"
 
     market: Literal["NSE_CASH"] = "NSE_CASH"
-    broker: Literal["upstox", "angelone"] = "upstox"
+    broker: Literal["angelone"] = "angelone"
 
-    trading_mode: Literal["PAPER", "LIVE"] = "PAPER"
+    trading_mode: Literal["DISABLED", "MANUAL", "AUTO"] = "DISABLED"
 
     live_trading_enabled: bool = False
     angelone_live_enabled: bool = False
@@ -25,11 +25,6 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
 
-    upstox_client_id: str | None = None
-    upstox_client_secret: str | None = None
-    upstox_redirect_uri: str = (
-        "http://localhost:8000/api/upstox/callback"
-    )
     angelone_api_key: SecretStr | None = None
     angelone_client_code: str | None = None
     angelone_pin: SecretStr | None = None
@@ -85,13 +80,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_live_trading(self):
-        if self.trading_mode == "LIVE" and not self.live_trading_enabled:
+        if self.trading_mode == "AUTO" and not self.live_trading_enabled:
             raise ValueError(
-                "LIVE mode requires LIVE_TRADING_ENABLED=true."
+                "AUTO mode requires LIVE_TRADING_ENABLED=true."
             )
-        if self.live_trading_enabled and self.trading_mode != "LIVE":
+        if self.live_trading_enabled and self.trading_mode != "AUTO":
             raise ValueError(
-                "LIVE_TRADING_ENABLED requires TRADING_MODE=LIVE."
+                "LIVE_TRADING_ENABLED requires TRADING_MODE=AUTO."
             )
         return self
 

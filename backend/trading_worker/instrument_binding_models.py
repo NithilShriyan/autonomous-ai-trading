@@ -20,8 +20,6 @@ def utc_now():
 class StrategyInstrumentBindingRecord(Base):
     """
     Persist one instrument binding per strategy version.
-
-    PAPER TRADING ONLY.
     """
 
     __tablename__ = "strategy_instrument_bindings"

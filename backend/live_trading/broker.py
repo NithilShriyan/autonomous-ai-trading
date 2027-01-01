@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -46,10 +46,12 @@ class AngelOneLiveBroker:
         settings: Settings,
         *,
         http_client_factory=httpx.Client,
+        authorization_check: Callable[[], bool] | None = None,
     ):
         self.client = client
         self.settings = settings
         self.http_client_factory = http_client_factory
+        self.authorization_check = authorization_check or (lambda: False)
 
     def resolve_instruments(
         self,
@@ -291,9 +293,10 @@ class AngelOneLiveBroker:
 
     def _ensure_live_enabled(self) -> None:
         if not (
-            self.settings.trading_mode == "LIVE"
+            self.settings.trading_mode == "AUTO"
             and self.settings.live_trading_enabled
             and self.settings.angelone_live_enabled
             and self.settings.broker == "angelone"
+            and self.authorization_check()
         ):
             raise AngelOneError("LIVE_ORDER_SUBMISSION_DISABLED")

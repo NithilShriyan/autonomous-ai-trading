@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+import websocket
 
 from backend.brokers.angelone import AngelOneClient, AngelOneError
 from backend.core.config import Settings
@@ -18,17 +19,19 @@ from backend.live_trading.engine import (
     IST,
     validate_live_configuration,
 )
+from backend.live_trading.__main__ import is_market_session
 from backend.live_trading.market_feed import (
     AngelOneMarketFeed,
     MarketTick,
 )
+from backend.live_trading import market_feed as market_feed_module
 from backend.trading_worker.live_strategy import LiveStrategyConfig
 
 
 def live_settings(**updates):
     values = {
         "broker": "angelone",
-        "trading_mode": "LIVE",
+        "trading_mode": "AUTO",
         "live_trading_enabled": True,
         "angelone_live_enabled": True,
         "angelone_order_tag_schema_confirmed": True,
@@ -60,7 +63,20 @@ def live_runner(tmp_path, **updates):
         "estimated_round_trip_cost": Decimal("10"),
     }
     values.update(updates)
-    return LiveRunnerConfig(_env_file=None, **values)
+    runner = LiveRunnerConfig(_env_file=None, **values)
+    authorization_path = tmp_path / "auto_authorization.json"
+    authorization_path.write_text(
+        json.dumps(
+            {
+                "mode": "AUTO",
+                "expires_at": (
+                    datetime.now(timezone.utc) + timedelta(minutes=10)
+                ).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return runner
 
 
 def test_live_execution_requires_explicit_global_and_broker_gates(tmp_path):
@@ -77,7 +93,7 @@ def test_live_execution_requires_explicit_global_and_broker_gates(tmp_path):
         )
 
     settings = live_settings(
-        trading_mode="PAPER",
+        trading_mode="DISABLED",
         live_trading_enabled=False,
         angelone_live_enabled=False,
     )
@@ -110,6 +126,22 @@ def test_disabled_or_dry_run_strategy_cannot_arm_live_execution(tmp_path):
         )
 
 
+def test_auto_requires_recorded_nonexpired_authorization(tmp_path):
+    settings = live_settings()
+    runner = live_runner(tmp_path)
+    (tmp_path / "auto_authorization.json").unlink()
+
+    with pytest.raises(
+        AngelOneError,
+        match="ANGELONE_AUTO_AUTHORIZATION_REQUIRED",
+    ):
+        validate_live_configuration(settings, runner, live_strategy())
+
+
+def test_trading_mode_defaults_to_disabled():
+    assert Settings(_env_file=None).trading_mode == "DISABLED"
+
+
 def test_snap_quote_parser_uses_exchange_timestamp_and_paise_scaling():
     exchange_time = datetime.now(timezone.utc).replace(microsecond=0)
     packet = bytearray(51)
@@ -138,6 +170,69 @@ def test_snap_quote_parser_rejects_malformed_packets():
             b"short",
             datetime.now(timezone.utc),
         )
+
+
+def test_market_feed_reconnects_and_resubscribes_after_socket_failure(
+    monkeypatch,
+):
+    exchange_time = datetime.now(timezone.utc).replace(microsecond=0)
+    packet = bytearray(51)
+    packet[0] = 3
+    packet[2:27] = b"3045" + b"\0" * 21
+    packet[35:43] = struct.pack(
+        "<q",
+        int(exchange_time.timestamp() * 1000),
+    )
+    packet[43:51] = struct.pack("<q", 10000)
+    attempts = []
+
+    class FakeClient:
+        def websocket_credentials(self):
+            return ("access", "key", "client", "feed")
+
+    class FakeSocket:
+        def __init__(self, _url, **callbacks):
+            self.callbacks = callbacks
+            self.closed = threading.Event()
+            attempts.append(self)
+
+        def send(self, _message):
+            self.callbacks["on_data"](
+                self,
+                bytes(packet),
+                websocket.ABNF.OPCODE_BINARY,
+                False,
+            )
+
+        def close(self):
+            self.closed.set()
+
+        def run_forever(self, **_kwargs):
+            if len(attempts) == 1:
+                self.callbacks["on_error"](self, OSError("disconnected"))
+                return
+            self.callbacks["on_open"](self)
+            self.closed.wait(2)
+
+    monkeypatch.setattr(
+        market_feed_module.websocket,
+        "WebSocketApp",
+        FakeSocket,
+    )
+    feed = AngelOneMarketFeed(
+        FakeClient(),
+        ["3045"],
+        reconnect_delay_seconds=0.01,
+        max_reconnect_delay_seconds=0.02,
+    )
+
+    feed.start(timeout_seconds=1)
+    try:
+        assert len(attempts) >= 2
+        assert feed.quote("3045").price == Decimal("100")
+        assert attempts[1].callbacks["on_open"] is not None
+    finally:
+        feed.stop()
 
 
 def test_instrument_resolution_uses_only_exact_nse_equity_records(tmp_path):
@@ -193,7 +288,11 @@ def test_order_submission_uses_limit_order_and_enforces_notional(monkeypatch):
         return {"status": True, "data": {"orderid": "broker-123"}}
 
     monkeypatch.setattr(client, "_request_json", request)
-    broker = AngelOneLiveBroker(client, settings)
+    broker = AngelOneLiveBroker(
+        client,
+        settings,
+        authorization_check=lambda: True,
+    )
     instrument = NSEEquityInstrument(
         symbol="SBIN-EQ",
         token="3045",
@@ -232,7 +331,11 @@ def test_broker_adapter_cannot_submit_when_live_mode_is_off(monkeypatch):
         "_request_json",
         lambda *_args, **_kwargs: pytest.fail("order API must not be called"),
     )
-    broker = AngelOneLiveBroker(client, settings)
+    broker = AngelOneLiveBroker(
+        client,
+        settings,
+        authorization_check=lambda: True,
+    )
 
     with pytest.raises(
         AngelOneError,
@@ -259,7 +362,11 @@ def test_ambiguous_order_response_is_not_reported_as_success(monkeypatch):
         "_request_json",
         lambda *_args, **_kwargs: {"status": True, "data": {}},
     )
-    broker = AngelOneLiveBroker(client, settings)
+    broker = AngelOneLiveBroker(
+        client,
+        settings,
+        authorization_check=lambda: True,
+    )
 
     with pytest.raises(
         AngelOneError,
@@ -329,6 +436,67 @@ def test_day_rollover_preserves_position_and_halts(tmp_path):
     assert engine.state["halted"] == "OVERNIGHT_STATE_REQUIRES_BROKER_RECONCILIATION"
 
 
+def test_new_day_clears_only_reviewed_transient_halts(tmp_path):
+    now = datetime(2026, 12, 31, 10, 0, tzinfo=IST)
+    engine, _ = engine_with_open_position(tmp_path, now=now)
+    engine.state["position"] = None
+    engine.state["date"] = "2026-12-30"
+    engine.state["halted"] = "BROKER_ORDER_NOT_FILLED"
+
+    engine.start_new_day("2026-12-31")
+
+    assert engine.state["halted"] is None
+
+    engine.state["date"] = "2026-12-30"
+    engine.state["halted"] = "BROKER_POSITION_MISMATCH"
+    engine.start_new_day("2026-12-31")
+
+    assert engine.state["halted"] == "BROKER_POSITION_MISMATCH"
+
+
+def test_resume_clears_halt_only_after_audited_reconciliation(tmp_path):
+    now = datetime(2026, 12, 31, 10, 0, tzinfo=IST)
+    engine, _broker = engine_with_open_position(tmp_path, now=now)
+    engine.state["halted"] = "BROKER_ORDER_NOT_FILLED"
+    engine.save()
+
+    assert engine.resume_after_reconciliation()
+
+    assert engine.state["halted"] is None
+    actions = [
+        json.loads(line)["action"]
+        for line in (tmp_path / "audit.jsonl").read_text().splitlines()
+    ]
+    assert actions == [
+        "reconcile_and_resume_started",
+        "reconcile_and_resume_completed",
+    ]
+
+
+def test_resume_keeps_halt_when_audit_cannot_be_written(
+    monkeypatch,
+    tmp_path,
+):
+    now = datetime(2026, 12, 31, 10, 0, tzinfo=IST)
+    engine, _broker = engine_with_open_position(tmp_path, now=now)
+    engine.state["halted"] = "BROKER_ORDER_NOT_FILLED"
+    engine.save()
+
+    def fail_audit(_event):
+        raise OSError("audit unavailable")
+
+    monkeypatch.setattr(engine, "_append_audit", fail_audit)
+
+    assert not engine.resume_after_reconciliation()
+    assert engine.state["halted"] == "AUDIT_WRITE_FAILED"
+
+
+def test_configured_exchange_holiday_is_not_a_market_session():
+    holiday = datetime(2027, 1, 1, 10, 0, tzinfo=IST)
+
+    assert not is_market_session(holiday, {holiday.date()})
+
+
 def test_engine_reloads_state_written_by_another_worker(tmp_path):
     engine = AngelOneLiveEngine(
         AngelOneLiveBroker(
@@ -355,8 +523,13 @@ class FakeOrderBroker:
     def __init__(self):
         self.orders = []
         self.positions = []
+        self.client = FakeQuoteClient()
+        self.stop_order_count = 0
+        self.fail_positions = False
 
     def place_limit(self, *, instrument, side, quantity, price, order_tag):
+        if side == "SELL" and self.client.fail_exit:
+            raise AngelOneError("ANGELONE_ORDER_REJECTED")
         order = {
             "orderid": "order-1",
             "ordertag": order_tag,
@@ -374,25 +547,168 @@ class FakeOrderBroker:
                     "tradingsymbol": instrument.symbol,
                 }
             ]
+        else:
+            self.positions = [
+                row
+                for row in self.positions
+                if row["symboltoken"] != instrument.token
+            ]
         return "order-1"
 
     def place_stop_limit(self, **_kwargs):
+        existing_ids = {order.get("orderid") for order in self.orders}
+        while True:
+            self.stop_order_count += 1
+            order_id = f"stop-{self.stop_order_count}"
+            if order_id not in existing_ids:
+                break
         order = {
-            "orderid": "stop-1",
+            "orderid": order_id,
             "status": "trigger pending",
             "filledshares": "0",
         }
         self.orders.append(order)
-        return "stop-1"
+        return order_id
 
     def get_order_book(self):
         return self.orders
 
     def get_positions(self):
+        if self.fail_positions:
+            raise AngelOneError("ANGELONE_POSITIONS_UNAVAILABLE")
         return self.positions
 
     def cancel_order(self, *_args):
-        return None
+        order_id = _args[0]
+        for order in self.orders:
+            if order["orderid"] == order_id:
+                order["status"] = "cancelled"
+
+
+class FakeQuoteClient:
+    def __init__(self, fail_exit=False, fail_ltp=False):
+        self.fail_exit = fail_exit
+        self.fail_ltp = fail_ltp
+
+    def get_ltp(self, **_kwargs):
+        if self.fail_ltp:
+            raise AngelOneError("ANGELONE_QUOTE_UNAVAILABLE")
+        return {"ltp": "101"}
+
+
+class DisconnectedFeed:
+    def quote(self, *_args, **_kwargs):
+        raise AngelOneError("ANGELONE_FEED_DISCONNECTED")
+
+
+def position_row(quantity=1):
+    return {
+        "producttype": "INTRADAY",
+        "netqty": str(quantity),
+        "symboltoken": "3045",
+        "tradingsymbol": "SBIN-EQ",
+    }
+
+
+def engine_with_open_position(tmp_path, *, now, broker=None, feed=None):
+    broker = broker or FakeOrderBroker()
+    broker.positions = [position_row()]
+    broker.orders = [
+        {
+            "orderid": "stop-1",
+            "status": "trigger pending",
+            "filledshares": "0",
+        }
+    ]
+    engine = AngelOneLiveEngine(
+        broker,
+        feed or DisconnectedFeed(),
+        live_settings(),
+        live_runner(tmp_path),
+        live_strategy(),
+        sleep=lambda _seconds: None,
+        now=lambda: now,
+    )
+    engine.instruments["SBIN-EQ"] = NSEEquityInstrument(
+        "SBIN-EQ",
+        "3045",
+        Decimal("0.05"),
+    )
+    engine.state["date"] = now.date().isoformat()
+    engine.state["position"] = {
+        "symbol": "SBIN-EQ",
+        "token": "3045",
+        "quantity": 1,
+        "entry_price": "100",
+        "stop_price": "99",
+        "stop_limit_price": "98.5",
+        "target_price": "102",
+        "stop_order_id": "stop-1",
+    }
+    return engine, broker
+
+
+def test_emergency_stop_exits_when_websocket_feed_is_disconnected(tmp_path):
+    now = datetime(2026, 12, 31, 15, 5, tzinfo=IST)
+    engine, broker = engine_with_open_position(tmp_path, now=now)
+    (tmp_path / "STOP").touch()
+
+    engine.tick(now)
+
+    assert engine.state["position"] is None
+    assert any(order.get("ordertag") for order in broker.orders)
+
+
+def test_exit_price_unavailable_does_not_cancel_protective_stop(tmp_path):
+    now = datetime(2026, 12, 31, 15, 5, tzinfo=IST)
+    broker = FakeOrderBroker()
+    broker.client.fail_ltp = True
+    engine, broker = engine_with_open_position(
+        tmp_path,
+        now=now,
+        broker=broker,
+    )
+
+    engine.close_position(engine.instruments["SBIN-EQ"], "TEST_EXIT")
+
+    assert broker.orders[0]["status"] == "trigger pending"
+    assert engine.state["position"]["stop_order_id"] == "stop-1"
+    assert engine.state["pending"] is None
+
+
+def test_rejected_exit_restores_broker_protective_stop(tmp_path):
+    now = datetime(2026, 12, 31, 15, 5, tzinfo=IST)
+    broker = FakeOrderBroker()
+    broker.client.fail_exit = True
+    engine, broker = engine_with_open_position(
+        tmp_path,
+        now=now,
+        broker=broker,
+    )
+
+    engine.close_position(engine.instruments["SBIN-EQ"], "TEST_EXIT")
+
+    assert engine.state["position"]["stop_order_id"] == "stop-2"
+    assert broker.orders[-1]["orderid"] == "stop-2"
+    assert broker.orders[-1]["status"] == "trigger pending"
+
+
+def test_position_read_failure_after_stop_cancel_reprotects_position(
+    tmp_path,
+):
+    now = datetime(2026, 12, 31, 15, 5, tzinfo=IST)
+    broker = FakeOrderBroker()
+    broker.fail_positions = True
+    engine, broker = engine_with_open_position(
+        tmp_path,
+        now=now,
+        broker=broker,
+    )
+
+    engine.close_position(engine.instruments["SBIN-EQ"], "TEST_EXIT")
+
+    assert engine.state["position"]["stop_order_id"] == "stop-2"
+    assert broker.orders[-1]["orderid"] == "stop-2"
 
 
 def test_live_buy_persists_fill_before_separate_stop_order(tmp_path):
@@ -544,7 +860,11 @@ def test_order_value_cap_blocks_entries_but_never_exits(monkeypatch):
         "_request_json",
         lambda *args, **kwargs: {"status": True, "data": {"orderid": "1"}},
     )
-    broker = AngelOneLiveBroker(client, client.settings)
+    broker = AngelOneLiveBroker(
+        client,
+        client.settings,
+        authorization_check=lambda: True,
+    )
     order = {
         "instrument": NSEEquityInstrument("SBIN-EQ", "3045", Decimal("0.05")),
         "quantity": 10,

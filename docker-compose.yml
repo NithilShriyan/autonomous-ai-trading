@@ -8,12 +8,11 @@ services:
         required: false
     environment:
       ENVIRONMENT: production
-      TRADING_MODE: PAPER
+      TRADING_MODE: DISABLED
       LIVE_TRADING_ENABLED: "false"
       DATABASE_URL: sqlite:////data/trading.db
       ANGELONE_STATE_DIR: /data/live
       APP_FRONTEND_URL: ${APP_FRONTEND_URL:-http://localhost:8080}
-      UPSTOX_REDIRECT_URI: ${UPSTOX_REDIRECT_URI:-http://localhost:8080/api/upstox/callback}
     volumes:
       - trading-data:/data
     restart: unless-stopped
@@ -40,8 +39,8 @@ services:
         required: false
     environment:
       ENVIRONMENT: production
-      BROKER: ${BROKER:-upstox}
-      TRADING_MODE: ${TRADING_MODE:-PAPER}
+      BROKER: ${BROKER:-angelone}
+      TRADING_MODE: ${TRADING_MODE:-DISABLED}
       LIVE_TRADING_ENABLED: ${LIVE_TRADING_ENABLED:-false}
       DATABASE_URL: sqlite:////data/trading.db
       ANGELONE_STRATEGY_FILE: /app/live_strategy.json

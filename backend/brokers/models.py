@@ -71,6 +71,7 @@ class LiveOrderApprovalRecord(Base):
         nullable=True,
     )
 
+    # Keep the legacy field so existing order-approval data remains mapped.
     upstox_order_id: Mapped[str | None] = mapped_column(
         String(100),
         nullable=True,

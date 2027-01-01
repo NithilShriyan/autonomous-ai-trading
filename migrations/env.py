@@ -23,9 +23,8 @@ from backend.db.base import Base
 from backend.trading_worker import instrument_binding_models
 from backend.trading_worker import cycle_state_models
 import backend.db.models
-import backend.paper_trading.persistence_models
-from backend.paper_trading import execution_ledger_models
 from backend.brokers import models as live_order_models
+import backend.auto.core
 
 config.set_main_option(
     "sqlalchemy.url",
@@ -33,6 +32,17 @@ config.set_main_option(
 )
 
 target_metadata = Base.metadata
+
+
+def include_object(object_, name, type_, reflected, compare_to):
+    if (
+        type_ == "table"
+        and reflected
+        and compare_to is None
+        and name.startswith("paper_")
+    ):
+        return False
+    return True
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -56,6 +66,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -79,7 +90,9 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
         )
 
         with context.begin_transaction():

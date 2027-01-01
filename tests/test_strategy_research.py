@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
@@ -12,7 +14,6 @@ from backend.db.base import Base
 from backend.db.session import get_db
 from backend.main import app
 from backend.db.models import BacktestResult, StrategyExperiment, StrategyVersion
-from backend.paper_trading import execution_ledger_models, persistence_models
 from backend.trading_worker import instrument_binding_models
 
 
@@ -36,26 +37,76 @@ def make_market_data(count=420):
     )
 
 
+def test_research_loads_historical_candles_through_angelone(
+    monkeypatch,
+    tmp_path,
+):
+    observed = {}
+
+    class FakeAngelOne:
+        def get_candles(self, **kwargs):
+            observed.update(kwargs)
+            return [
+                [
+                    "2025-01-01T09:15:00+05:30",
+                    100,
+                    102,
+                    99,
+                    101,
+                    1000,
+                ],
+                [
+                    "2025-01-01T09:20:00+05:30",
+                    101,
+                    103,
+                    100,
+                    102,
+                    1100,
+                ],
+            ]
+
+    class FakeBroker:
+        def __init__(self, _client, _settings):
+            pass
+
+        def resolve_instruments(self, symbols, _cache_dir, _cache_key):
+            observed["symbols"] = symbols
+            return {"SBIN-EQ": SimpleNamespace(token="3045")}
+
+    monkeypatch.setattr(research_routes, "angelone", FakeAngelOne())
+    monkeypatch.setattr(research_routes, "AngelOneLiveBroker", FakeBroker)
+    monkeypatch.setattr(
+        research_routes,
+        "LiveRunnerConfig",
+        lambda: SimpleNamespace(state_dir=str(tmp_path)),
+    )
+
+    data, token = research_routes._get_historical_data(
+        "SBIN-EQ",
+        research_routes.Timeframe.MINUTE_5,
+        pd.Timestamp("2025-01-01T09:15:00+05:30").to_pydatetime(),
+        pd.Timestamp("2025-01-01T09:25:00+05:30").to_pydatetime(),
+    )
+
+    assert token == "3045"
+    assert len(data) == 2
+    assert observed["symbols"] == ["SBIN-EQ"]
+    assert observed["symbol_token"] == "3045"
+    assert observed["interval"] == "FIVE_MINUTE"
+
+
 def test_research_ranks_on_train_and_tests_top_candidate_on_holdout(
     monkeypatch,
 ):
-    class FakeUpstox:
+    class ConnectedAngelOne:
         connected = True
+        automatic_login_configured = False
 
-        @staticmethod
-        def get_historical_data(**_kwargs):
-            return make_market_data()
-
-    class FakeRegistry:
-        @staticmethod
-        def verify(_instrument):
-            return None
-
-    monkeypatch.setattr(research_routes, "upstox", FakeUpstox())
+    monkeypatch.setattr(research_routes, "angelone", ConnectedAngelOne())
     monkeypatch.setattr(
         research_routes,
-        "get_nse_instrument_registry",
-        lambda: FakeRegistry(),
+        "_get_historical_data",
+        lambda *_args: (make_market_data(), "3045"),
     )
     settings = Settings(
         _env_file=None,
@@ -89,7 +140,6 @@ def test_research_ranks_on_train_and_tests_top_candidate_on_holdout(
                 headers={"Authorization": "Bearer research-test-token"},
                 json={
                     "symbol": "TEST",
-                    "instrument_key": "NSE_EQ|INE000000001",
                     "timeframe": "1h",
                     "start_date": "2025-01-01",
                     "end_date": "2025-02-01",
@@ -122,7 +172,8 @@ def test_research_ranks_on_train_and_tests_top_candidate_on_holdout(
     assert response.status_code == 200
     result = response.json()
     assert result["research_run_id"]
-    assert result["data_source"] == "UPSTOX_HISTORICAL"
+    assert result["data_source"] == "ANGELONE_HISTORICAL"
+    assert result["instrument_token"] == "3045"
     assert result["candles_count"] == 420
     assert result["training_range"]["candles"] == 294
     assert result["holdout_range"]["candles"] == 126
@@ -136,11 +187,16 @@ def test_research_ranks_on_train_and_tests_top_candidate_on_holdout(
     assert all(flag is False for flag in authorization_flags)
 
 
-def test_research_requires_upstox_connection(monkeypatch):
-    class DisconnectedUpstox:
+def test_research_requires_angelone_connection(monkeypatch):
+    class DisconnectedAngelOne:
         connected = False
+        automatic_login_configured = False
 
-    monkeypatch.setattr(research_routes, "upstox", DisconnectedUpstox())
+    monkeypatch.setattr(
+        research_routes,
+        "angelone",
+        DisconnectedAngelOne(),
+    )
     settings = Settings(
         _env_file=None,
         app_admin_token="research-test-token",
@@ -155,7 +211,6 @@ def test_research_requires_upstox_connection(monkeypatch):
                 headers={"Authorization": "Bearer research-test-token"},
                 json={
                     "symbol": "TEST",
-                    "instrument_key": "NSE_EQ|INE000000001",
                     "timeframe": "1h",
                     "start_date": "2025-01-01",
                     "end_date": "2025-02-01",
@@ -169,7 +224,7 @@ def test_research_requires_upstox_connection(monkeypatch):
             app.dependency_overrides[get_settings] = previous_override
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "UPSTOX_NOT_CONNECTED"
+    assert response.json()["detail"] == "ANGELONE_NOT_CONNECTED"
 
 
 def test_research_optimizes_only_training_data_before_final_holdout(
@@ -177,17 +232,9 @@ def test_research_optimizes_only_training_data_before_final_holdout(
 ):
     observed = {}
 
-    class FakeUpstox:
+    class ConnectedAngelOne:
         connected = True
-
-        @staticmethod
-        def get_historical_data(**_kwargs):
-            return make_market_data(600)
-
-    class FakeRegistry:
-        @staticmethod
-        def verify(_instrument):
-            return None
+        automatic_login_configured = False
 
     class FakeOptimizer:
         def __init__(self, **_kwargs):
@@ -219,11 +266,11 @@ def test_research_optimizes_only_training_data_before_final_holdout(
                 },
             }
 
-    monkeypatch.setattr(research_routes, "upstox", FakeUpstox())
+    monkeypatch.setattr(research_routes, "angelone", ConnectedAngelOne())
     monkeypatch.setattr(
         research_routes,
-        "get_nse_instrument_registry",
-        lambda: FakeRegistry(),
+        "_get_historical_data",
+        lambda *_args: (make_market_data(600), "3045"),
     )
     monkeypatch.setattr(
         research_routes,
@@ -268,7 +315,6 @@ def test_research_optimizes_only_training_data_before_final_holdout(
                 headers={"Authorization": "Bearer research-test-token"},
                 json={
                     "symbol": "TEST",
-                    "instrument_key": "NSE_EQ|INE000000001",
                     "timeframe": "1h",
                     "start_date": "2025-01-01",
                     "end_date": "2025-02-01",

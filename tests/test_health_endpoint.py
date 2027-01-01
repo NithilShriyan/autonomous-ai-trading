@@ -25,14 +25,14 @@ class UnhealthyEngine:
         yield
 
 
-def test_health_checks_database_and_reports_paper_mode(monkeypatch):
+def test_health_checks_database_and_reports_disabled_mode(monkeypatch):
     monkeypatch.setattr(main, "engine", HealthyEngine())
 
     result = main.health()
 
     assert result["status"] == "healthy"
     assert result["database"] == "healthy"
-    assert result["trading_mode"] == "PAPER"
+    assert result["trading_mode"] == "DISABLED"
     assert result["live_trading_enabled"] is False
 
 

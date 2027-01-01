@@ -35,7 +35,7 @@ class ResearchPersistence:
         self,
         *,
         symbol: str,
-        instrument_key: str,
+        instrument_token: str,
         timeframe: str,
         start: str,
         end: str,
@@ -62,9 +62,9 @@ class ResearchPersistence:
 
         provenance = {
             "research_run_id": run_id,
-            "source": "UPSTOX_HISTORICAL",
+            "source": "ANGELONE_HISTORICAL",
             "symbol": symbol,
-            "instrument_key": instrument_key,
+            "instrument_token": instrument_token,
             "timeframe": timeframe,
             "start": start,
             "end": end,

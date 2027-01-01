@@ -8,7 +8,7 @@ from backend.risk_management.models import (
 
 
 class RiskManagementEngine:
-    """Independent risk validator for proposed paper trades."""
+    """Independent risk validator for proposed trades."""
 
     def __init__(self, settings: RiskSettings | None = None):
         self.settings = settings or RiskSettings()
@@ -33,7 +33,7 @@ class RiskManagementEngine:
         self._reserved_order_ids.discard(order_id)
 
     def evaluate(self, request: TradeRequest) -> RiskDecision:
-        """Approve or reject a proposed paper trade."""
+        """Approve or reject a proposed trade."""
 
         def reject(reason: str) -> RiskDecision:
             return RiskDecision(

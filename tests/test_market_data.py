@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from backend.market_data.models import Timeframe
-from backend.market_data.simulator import SimulatedMarketDataProvider
+from tests.market_data_simulator import SimulatedMarketDataProvider
 from backend.market_data.validator import (
     MarketDataValidationError,
     detect_missing_intervals,

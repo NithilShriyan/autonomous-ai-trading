@@ -9,6 +9,8 @@ __pycache__
 .env
 .env.*
 !.env.example
+config/credentials.yaml
+*.pkl
 *.db
 *.sqlite
 *.sqlite3

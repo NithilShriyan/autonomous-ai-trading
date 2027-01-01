@@ -1,15 +1,17 @@
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+import pandas as pd
 
-from backend.api.upstox_routes import (
+from backend.api.angelone_routes import (
     _require_admin,
-    get_nse_instrument_registry,
-    upstox,
+    angelone,
 )
+from backend.brokers.angelone import AngelOneError
 from backend.backtesting.engine import BacktestingEngine
 from backend.core.config import get_settings
 from backend.db.session import get_db
@@ -19,20 +21,15 @@ from backend.discovery.research_persistence import (
     ResearchPersistence,
 )
 from backend.market_data.models import Timeframe
-from backend.market_data.validator import validate_ohlcv
+from backend.market_data.validator import (
+    MarketDataValidationError,
+    validate_ohlcv,
+)
 from backend.optimization.scoring import evaluate_strategy
 from backend.optimization.optimizer import StrategyOptimizer
 from backend.optimization.tournament import StrategyTournament
-from backend.paper_trading.upstox_candle_provider import (
-    UpstoxCandleProviderError,
-)
-from backend.trading_worker.instrument_validation import VerifiedInstrument
-from backend.trading_worker.nse_instrument_registry import (
-    InstrumentRegistryError,
-)
-from backend.trading_worker.upstox_instrument_master import (
-    UpstoxInstrumentMasterError,
-)
+from backend.live_trading.broker import AngelOneLiveBroker
+from backend.live_trading.config import LiveRunnerConfig
 
 
 router = APIRouter(
@@ -48,11 +45,6 @@ class StrategyResearchRequest(BaseModel):
         max_length=30,
         pattern=r"^[A-Za-z0-9.&_-]+$",
     )
-    instrument_key: str = Field(
-        min_length=1,
-        max_length=100,
-        pattern=r"^NSE_EQ\|[A-Za-z0-9_-]+$",
-    )
     timeframe: Timeframe
     start_date: date
     end_date: date
@@ -60,15 +52,65 @@ class StrategyResearchRequest(BaseModel):
     optimization_trials: int = Field(default=5, ge=1, le=30)
 
 
+def _get_historical_data(
+    symbol: str,
+    timeframe: Timeframe,
+    start: datetime,
+    end: datetime,
+) -> tuple[pd.DataFrame, str]:
+    settings = get_settings()
+    resolved = AngelOneLiveBroker(
+        angelone,
+        settings,
+    ).resolve_instruments(
+        [symbol],
+        Path(LiveRunnerConfig().state_dir),
+        datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat(),
+    )[symbol]
+    interval = {
+        Timeframe.MINUTE_5: "FIVE_MINUTE",
+        Timeframe.MINUTE_15: "FIFTEEN_MINUTE",
+        Timeframe.HOUR_1: "ONE_HOUR",
+        Timeframe.DAY_1: "ONE_DAY",
+    }[timeframe]
+    candles = angelone.get_candles(
+        exchange="NSE",
+        symbol_token=resolved.token,
+        interval=interval,
+        from_date=start.strftime("%Y-%m-%d %H:%M"),
+        to_date=end.strftime("%Y-%m-%d %H:%M"),
+    )
+    data = pd.DataFrame(
+        candles,
+        columns=[
+            "timestamp",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+        ],
+    )
+    return validate_ohlcv(data), resolved.token
+
+
 @router.post("/strategies")
 def research_strategies(
     request: StrategyResearchRequest,
     session: Session = Depends(get_db),
 ):
-    if not upstox.connected:
+    if not angelone.connected and angelone.automatic_login_configured:
+        try:
+            angelone.login_from_settings()
+        except AngelOneError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=str(exc),
+            ) from exc
+    if not angelone.connected:
         raise HTTPException(
             status_code=409,
-            detail="UPSTOX_NOT_CONNECTED",
+            detail="ANGELONE_NOT_CONNECTED",
         )
     if request.start_date >= request.end_date:
         raise HTTPException(
@@ -83,67 +125,32 @@ def research_strategies(
             detail="END_DATE_MUST_BE_BEFORE_TODAY",
         )
 
-    try:
-        get_nse_instrument_registry().verify(
-            VerifiedInstrument(
-                symbol=request.symbol.strip().upper(),
-                instrument_key=request.instrument_key.strip(),
-                exchange="NSE",
-                segment="NSE_EQ",
-            )
-        )
-    except InstrumentRegistryError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=str(exc),
-        ) from exc
-    except UpstoxInstrumentMasterError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="UPSTOX_INSTRUMENT_MASTER_UNAVAILABLE",
-        ) from exc
-
     start = datetime.combine(
         request.start_date,
         time.min,
-        tzinfo=timezone.utc,
+        tzinfo=ZoneInfo("Asia/Kolkata"),
     )
     end = datetime.combine(
         request.end_date,
         time.max,
-        tzinfo=timezone.utc,
+        tzinfo=ZoneInfo("Asia/Kolkata"),
     )
 
     try:
-        historical_data = upstox.get_historical_data(
-            instrument_key=request.instrument_key,
-            timeframe=request.timeframe,
-            start=start,
-            end=end,
+        historical_data, instrument_token = _get_historical_data(
+            request.symbol.strip().upper(),
+            request.timeframe,
+            start,
+            end,
         )
-        historical_data = validate_ohlcv(historical_data)
-    except UpstoxCandleProviderError as exc:
+    except AngelOneError as exc:
         error_code = str(exc)
-        status_code = (
-            422
-            if error_code.startswith(
-                (
-                    "UPSTOX_HISTORY_RANGE_EXCEEDED",
-                    "UPSTOX_HISTORICAL_CANDLES_EMPTY",
-                    "INVALID_",
-                    "UNSUPPORTED_",
-                )
-            )
-            else 502
-        )
-        raise HTTPException(
-            status_code=status_code,
-            detail=error_code,
-        ) from exc
-    except (TypeError, ValueError) as exc:
+        status_code = 422 if error_code.endswith("_INVALID") else 502
+        raise HTTPException(status_code=status_code, detail=error_code) from exc
+    except (MarketDataValidationError, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
-            detail="UPSTOX_HISTORICAL_DATA_INVALID",
+            detail="ANGELONE_HISTORICAL_DATA_INVALID",
         ) from exc
 
     minimum_candles = 300
@@ -306,7 +313,7 @@ def research_strategies(
     holdout_end = historical_data.iloc[-1]["timestamp"]
     research_run_id = ResearchPersistence(session).persist_run(
         symbol=request.symbol.strip().upper(),
-        instrument_key=request.instrument_key.strip(),
+        instrument_token=instrument_token,
         timeframe=request.timeframe.value,
         start=training_start.isoformat(),
         end=holdout_end.isoformat(),
@@ -322,9 +329,9 @@ def research_strategies(
 
     return {
         "research_run_id": research_run_id,
-        "data_source": "UPSTOX_HISTORICAL",
+        "data_source": "ANGELONE_HISTORICAL",
         "symbol": request.symbol.upper(),
-        "instrument_key": request.instrument_key,
+        "instrument_token": instrument_token,
         "timeframe": request.timeframe.value,
         "candles_count": len(historical_data),
         "candidate_count": len(strategies),

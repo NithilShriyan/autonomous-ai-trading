@@ -36,6 +36,8 @@ class AngelOneMarketFeed:
         tokens: list[str],
         *,
         clock=lambda: datetime.now(timezone.utc),
+        reconnect_delay_seconds: float = 1,
+        max_reconnect_delay_seconds: float = 30,
     ):
         if not tokens or any(not token.isdigit() for token in tokens):
             raise ValueError("ANGELONE_FEED_TOKENS_INVALID")
@@ -44,33 +46,30 @@ class AngelOneMarketFeed:
         self.client = client
         self.tokens = tokens
         self.clock = clock
+        if (
+            reconnect_delay_seconds <= 0
+            or max_reconnect_delay_seconds < reconnect_delay_seconds
+        ):
+            raise ValueError("ANGELONE_FEED_RECONNECT_DELAY_INVALID")
+        self.reconnect_delay_seconds = reconnect_delay_seconds
+        self.max_reconnect_delay_seconds = max_reconnect_delay_seconds
         self._ticks: dict[str, MarketTick] = {}
         self._lock = threading.Lock()
         self._opened = threading.Event()
         self._closed = threading.Event()
+        self._closed.set()
+        self._stop_requested = threading.Event()
         self._error: str | None = None
         self._app: websocket.WebSocketApp | None = None
         self._thread: threading.Thread | None = None
 
     def start(self, timeout_seconds: float = 10) -> None:
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():
             raise RuntimeError("ANGELONE_FEED_ALREADY_STARTED")
-        access_token, api_key, client_code, feed_token = (
-            self.client.websocket_credentials()
-        )
-        self._app = websocket.WebSocketApp(
-            WEBSOCKET_URL,
-            header={
-                "Authorization": access_token,
-                "x-api-key": api_key,
-                "x-client-code": client_code,
-                "x-feed-token": feed_token,
-            },
-            on_open=self._on_open,
-            on_data=self._on_data,
-            on_error=self._on_error,
-            on_close=self._on_close,
-        )
+        self._stop_requested.clear()
+        self._opened.clear()
+        self._closed.set()
+        self._error = None
         self._thread = threading.Thread(
             target=self._run,
             name="angelone-market-feed",
@@ -79,17 +78,17 @@ class AngelOneMarketFeed:
         self._thread.start()
         if not self._opened.wait(timeout_seconds):
             self.stop()
+            if self._error:
+                raise AngelOneError("ANGELONE_FEED_CONNECTION_FAILED")
             raise AngelOneError("ANGELONE_FEED_CONNECT_TIMEOUT")
-        if self._error:
-            self.stop()
-            raise AngelOneError("ANGELONE_FEED_CONNECTION_FAILED")
 
     def stop(self) -> None:
-        self._closed.set()
+        self._stop_requested.set()
         if self._app is not None:
             self._app.close()
         if self._thread is not None:
             self._thread.join(timeout=3)
+        self._closed.set()
 
     def quote(self, token: str, max_age_seconds: float = 5) -> MarketTick:
         with self._lock:
@@ -104,20 +103,55 @@ class AngelOneMarketFeed:
         return tick
 
     def _run(self) -> None:
-        try:
-            self._app.run_forever(
-                ping_interval=10,
-                ping_timeout=5,
-                ping_payload="ping",
-                sslopt={"cert_reqs": ssl.CERT_REQUIRED},
-            )
-        except Exception as exc:
-            self._error = type(exc).__name__
-            log.error("Angel One market feed stopped: %s", self._error)
-        finally:
+        delay = self.reconnect_delay_seconds
+        while not self._stop_requested.is_set():
+            self._opened.clear()
             self._closed.set()
+            try:
+                access_token, api_key, client_code, feed_token = (
+                    self.client.websocket_credentials()
+                )
+                app = websocket.WebSocketApp(
+                    WEBSOCKET_URL,
+                    header={
+                        "Authorization": access_token,
+                        "x-api-key": api_key,
+                        "x-client-code": client_code,
+                        "x-feed-token": feed_token,
+                    },
+                    on_open=self._on_open,
+                    on_data=self._on_data,
+                    on_error=self._on_error,
+                    on_close=self._on_close,
+                )
+                self._app = app
+                app.run_forever(
+                    ping_interval=10,
+                    ping_timeout=5,
+                    ping_payload="ping",
+                    sslopt={"cert_reqs": ssl.CERT_REQUIRED},
+                )
+            except Exception as exc:
+                self._error = type(exc).__name__
+                log.error("Angel One market feed connection failed: %s", self._error)
+            finally:
+                if self._opened.is_set():
+                    delay = self.reconnect_delay_seconds
+                self._closed.set()
+
+            if self._stop_requested.is_set():
+                return
+            log.warning(
+                "Angel One market feed disconnected; reconnecting in %.1f seconds",
+                delay,
+            )
+            if self._stop_requested.wait(delay):
+                return
+            delay = min(delay * 2, self.max_reconnect_delay_seconds)
 
     def _on_open(self, app) -> None:
+        self._closed.clear()
+        self._error = None
         request = {
             "correlationID": "autonomous-live",
             "action": 1,

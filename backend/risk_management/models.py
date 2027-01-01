@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class RiskSettings(BaseModel):
-    """Configurable risk limits shared by paper and live execution."""
+    """Configurable risk limits for the live execution path."""
 
     risk_per_trade_pct: Decimal = Field(
         default=Decimal("0.5"), gt=0, le=100
@@ -29,7 +29,7 @@ class TradeRequest(BaseModel):
     order_id: str = Field(min_length=1)
     symbol: str = Field(min_length=1)
     side: Literal["BUY"] = "BUY"
-    mode: Literal["PAPER", "LIVE"] = "PAPER"
+    mode: Literal["AUTO"] = "AUTO"
 
     entry_price: Decimal = Field(gt=0)
     stop_loss: Decimal = Field(gt=0)

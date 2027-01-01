@@ -3,13 +3,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from backend.db.base import Base
-from backend.paper_trading.persistence_models import (
-    PaperAccountRecord,
-)
 from backend.trading_worker.cycle_state_models import (
     TradingCycleStateRecord,
 )
@@ -31,6 +28,10 @@ def database_engine():
             },
         )
         Base.metadata.create_all(bind=engine)
+        with engine.begin() as connection:
+            connection.execute(
+                text("CREATE TABLE cycle_probe (id INTEGER PRIMARY KEY)")
+            )
         try:
             yield engine
         finally:
@@ -44,12 +45,7 @@ def test_guard_runs_cycle_without_holding_write_transaction(database_engine):
 
     def cycle():
         with Session(database_engine) as session:
-            account = PaperAccountRecord(
-                initial_capital=5000,
-                cash=5000,
-                emergency_stopped=False,
-            )
-            session.add(account)
+            session.execute(text("INSERT INTO cycle_probe (id) VALUES (1)"))
             session.commit()
         return "COMPLETED"
 

@@ -2,9 +2,10 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from backend.auto.core import record_trade
@@ -15,6 +16,7 @@ from backend.live_trading.broker import (
     AngelOneLiveBroker,
     NSEEquityInstrument,
 )
+from backend.live_trading.authorization import authorization_is_active
 from backend.live_trading.config import LiveRunnerConfig
 from backend.live_trading.market_feed import AngelOneMarketFeed
 from backend.risk_management.configuration import configured_risk_settings
@@ -32,6 +34,11 @@ IST = ZoneInfo("Asia/Kolkata")
 TERMINAL_ORDER_STATUSES = {"complete", "rejected", "cancelled"}
 NORMAL_ORDER = "NORMAL"
 STOP_ORDER = "STOPLOSS"
+DAILY_RESET_HALT_REASONS = {
+    "DAILY_LOSS_LIMIT",
+    "BROKER_ORDER_NOT_FILLED",
+    "LIVE_CYCLE_FAILED",
+}
 
 
 def _decimal(value: object, error: str) -> Decimal:
@@ -59,14 +66,26 @@ def validate_live_configuration(
     settings: Settings,
     runner: LiveRunnerConfig,
     strategy: LiveStrategyConfig,
+    *,
+    authorization_check: Callable[[], bool] | None = None,
 ) -> None:
     if not (
-        settings.trading_mode == "LIVE"
+        settings.trading_mode == "AUTO"
         and settings.live_trading_enabled
         and settings.angelone_live_enabled
         and settings.broker == "angelone"
     ):
         raise AngelOneError("ANGELONE_LIVE_MODE_NOT_EXPLICITLY_ENABLED")
+    authorization_path = (
+        Path(runner.state_dir) / "auto_authorization.json"
+    )
+    authorized = (
+        authorization_check()
+        if authorization_check is not None
+        else authorization_is_active(authorization_path)
+    )
+    if not authorized:
+        raise AngelOneError("ANGELONE_AUTO_AUTHORIZATION_REQUIRED")
     if not settings.angelone_stop_order_schema_confirmed:
         raise AngelOneError("ANGELONE_STOP_ORDER_SCHEMA_NOT_CONFIRMED")
     if not settings.angelone_order_tag_schema_confirmed:
@@ -158,6 +177,62 @@ class AngelOneLiveEngine:
         self.state["halted"] = reason
         self.save()
 
+    def _append_audit(self, event: dict) -> None:
+        path = self.directory / "audit.jsonl"
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event, separators=(",", ":"), sort_keys=True))
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def resume_after_reconciliation(self) -> bool:
+        previous_halt = self.state["halted"]
+        if previous_halt is None:
+            return True
+        requested_at = datetime.now(timezone.utc).isoformat()
+        try:
+            self._append_audit(
+                {
+                    "action": "reconcile_and_resume_started",
+                    "previous_halt": previous_halt,
+                    "requested_at": requested_at,
+                }
+            )
+        except OSError:
+            self.halt("AUDIT_WRITE_FAILED")
+            return False
+        self.state["halted"] = None
+        self.save()
+        reconciled = self.reconcile()
+        try:
+            self._append_audit(
+                {
+                    "action": "reconcile_and_resume_completed",
+                    "previous_halt": previous_halt,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "reconciled": reconciled,
+                    "halted": self.state["halted"],
+                }
+            )
+        except OSError:
+            self.halt("AUDIT_WRITE_FAILED")
+            return False
+        return reconciled
+
+    def process_resume_request(self) -> bool:
+        path = self.directory / "RESUME"
+        if not path.exists():
+            return True
+        try:
+            request = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(request, dict) or not request.get("requested_at"):
+                raise ValueError("RESUME_REQUEST_INVALID")
+        except (OSError, TypeError, ValueError):
+            self.halt("RESUME_REQUEST_INVALID")
+            raise AngelOneError("RESUME_REQUEST_INVALID") from None
+        path.unlink()
+        return self.resume_after_reconciliation()
+
     def start_new_day(self, today: str) -> None:
         if self.state["date"] == today:
             return
@@ -165,7 +240,7 @@ class AngelOneLiveEngine:
             self.halt("OVERNIGHT_STATE_REQUIRES_BROKER_RECONCILIATION")
             return
         previous_halt = self.state["halted"]
-        if previous_halt == "DAILY_LOSS_LIMIT":
+        if previous_halt in DAILY_RESET_HALT_REASONS:
             previous_halt = None
         self.state.update(
             date=today,
@@ -460,6 +535,8 @@ class AngelOneLiveEngine:
         local_now = now.astimezone(IST)
         self.start_new_day(local_now.date().isoformat())
         stop_requested = (self.directory / "STOP").exists()
+        if not self.process_resume_request():
+            return
         if self.state["pending"]:
             try:
                 if not self._recover_pending(self.broker.get_order_book()):
@@ -590,7 +667,7 @@ class AngelOneLiveEngine:
             TradeRequest(
                 order_id=uuid.uuid4().hex,
                 symbol=symbol,
-                mode="LIVE",
+                mode="AUTO",
                 entry_price=limit_price,
                 stop_loss=stop_price,
                 available_cash=cash,
@@ -621,7 +698,9 @@ class AngelOneLiveEngine:
         if gain <= 2 * self.runner.estimated_round_trip_cost:
             log.info("Entry skipped: target gain does not cover twice the charges")
             return
-        positions = self._open_intraday_positions(self.broker.get_positions())
+        positions = self._open_intraday_positions(
+            self.broker.get_positions()
+        )
         active_orders = [
             row for row in self.broker.get_order_book()
             if self._status(row) in ACTIVE_ORDER_STATUSES
@@ -662,6 +741,30 @@ class AngelOneLiveEngine:
             return
         if not position.get("stop_order_id"):
             self.halt("BROKER_PROTECTIVE_STOP_MISSING")
+
+    def _current_price(self, instrument: NSEEquityInstrument) -> Decimal:
+        try:
+            return self.feed.quote(
+                instrument.token,
+                self.runner.quote_max_age_seconds,
+            ).price
+        except AngelOneError:
+            log.warning(
+                "WebSocket quote unavailable for %s; using REST LTP",
+                instrument.symbol,
+            )
+        try:
+            response = self.broker.client.get_ltp(
+                exchange="NSE",
+                symbol=instrument.symbol,
+                symbol_token=instrument.token,
+            )
+        except AngelOneError:
+            raise AngelOneError("LIVE_EXIT_PRICE_UNAVAILABLE") from None
+        return _decimal(
+            response.get("ltp") if isinstance(response, dict) else None,
+            "LIVE_EXIT_PRICE_UNAVAILABLE",
+        )
 
     def manage_position(self, now: datetime, stop_requested: bool) -> None:
         position = self.state["position"]
@@ -708,65 +811,62 @@ class AngelOneLiveEngine:
         if status not in ACTIVE_ORDER_STATUSES:
             self.halt("BROKER_PROTECTIVE_STOP_STATUS_INVALID")
             return
-        tick = self.feed.quote(
-            instrument.token,
-            self.runner.quote_max_age_seconds,
-        )
-        price = tick.price
         position = self.state["position"]
-        net_day = (
-            Decimal(self.state["gross_pnl"])
-            - Decimal(self.state["estimated_costs"])
-            - (
-                self.runner.estimated_round_trip_cost
-                if position
-                else Decimal("0")
-            )
-        )
-        daily_limit = (
-            Decimal(str(self.settings.initial_capital))
-            * Decimal(str(self.settings.max_daily_loss_percent))
-            / 100
-        )
         reason = None
-        if net_day + (
-            price - Decimal(position["entry_price"])
-        ) * int(position["quantity"]) <= -daily_limit:
-            reason = "DAILY_LOSS_LIMIT"
-            self.halt(reason)
-        elif stop_requested:
+        if stop_requested:
             reason = "EMERGENCY_STOP_FILE"
         elif now.time() >= self.runner.square_off:
             reason = "INTRADAY_SQUARE_OFF"
-        elif price >= Decimal(position["target_price"]):
-            reason = "TARGET_REACHED"
-        elif price <= Decimal(position.get("stop_limit_price", position["stop_price"])):
-            reason = "STOP_LIMIT_NOT_FILLED"
         else:
-            candles = self.broker.client.get_candles(
-                exchange="NSE",
-                symbol_token=instrument.token,
-                interval=self.strategy.timeframe,
-                from_date=(
-                    now
-                    - timedelta(
-                        days=12
-                        if self.strategy.timeframe == "FIVE_MINUTE"
-                        else 30
-                    )
-                ).strftime("%Y-%m-%d %H:%M"),
-                to_date=now.strftime("%Y-%m-%d %H:%M"),
+            try:
+                price = self._current_price(instrument)
+            except AngelOneError:
+                self.halt("LIVE_POSITION_PRICE_UNAVAILABLE")
+                return
+            net_day = (
+                Decimal(self.state["gross_pnl"])
+                - Decimal(self.state["estimated_costs"])
+                - self.runner.estimated_round_trip_cost
             )
-            signal = evaluate_signal(
-                candles,
-                self.strategy,
-                now=now,
-                has_open_position=True,
-                position_stop_loss=Decimal(position["stop_price"]),
-                position_target=Decimal(position["target_price"]),
+            daily_limit = (
+                Decimal(str(self.settings.initial_capital))
+                * Decimal(str(self.settings.max_daily_loss_percent))
+                / 100
             )
-            if signal.action == "SELL":
-                reason = signal.reason
+            if net_day + (
+                price - Decimal(position["entry_price"])
+            ) * int(position["quantity"]) <= -daily_limit:
+                reason = "DAILY_LOSS_LIMIT"
+                self.halt(reason)
+            elif price >= Decimal(position["target_price"]):
+                reason = "TARGET_REACHED"
+            elif price <= Decimal(position.get("stop_limit_price", position["stop_price"])):
+                reason = "STOP_LIMIT_NOT_FILLED"
+            else:
+                candles = self.broker.client.get_candles(
+                    exchange="NSE",
+                    symbol_token=instrument.token,
+                    interval=self.strategy.timeframe,
+                    from_date=(
+                        now
+                        - timedelta(
+                            days=12
+                            if self.strategy.timeframe == "FIVE_MINUTE"
+                            else 30
+                        )
+                    ).strftime("%Y-%m-%d %H:%M"),
+                    to_date=now.strftime("%Y-%m-%d %H:%M"),
+                )
+                signal = evaluate_signal(
+                    candles,
+                    self.strategy,
+                    now=now,
+                    has_open_position=True,
+                    position_stop_loss=Decimal(position["stop_price"]),
+                    position_target=Decimal(position["target_price"]),
+                )
+                if signal.action == "SELL":
+                    reason = signal.reason
         if reason:
             self.close_position(instrument, reason)
 
@@ -776,6 +876,11 @@ class AngelOneLiveEngine:
         reason: str,
     ) -> None:
         position = self.state["position"]
+        try:
+            price = self._current_price(instrument)
+        except AngelOneError:
+            self.halt("LIVE_EXIT_PRICE_UNAVAILABLE")
+            return
         stop_order_id = position.get("stop_order_id")
         if stop_order_id:
             try:
@@ -815,7 +920,14 @@ class AngelOneLiveEngine:
                     return
             self.state["position"]["stop_order_id"] = None
             self.save()
-        positions = self._open_intraday_positions(self.broker.get_positions())
+        try:
+            positions = self._open_intraday_positions(
+                self.broker.get_positions()
+            )
+        except AngelOneError:
+            self.halt("BROKER_POSITION_STATUS_UNAVAILABLE")
+            self._protect(instrument)
+            return
         holding = next(
             (
                 row for row in positions
@@ -826,12 +938,8 @@ class AngelOneLiveEngine:
         if holding is None or holding["quantity"] != int(position["quantity"]):
             self.halt("BROKER_POSITION_MISMATCH_BEFORE_EXIT")
             return
-        tick = self.feed.quote(
-            instrument.token,
-            self.runner.quote_max_age_seconds,
-        )
         price = _tick_price(
-            tick.price * Decimal("0.997"),
+            price * Decimal("0.997"),
             instrument.tick_size,
         )
         log.warning("Submitting live exit: %s (%s)", position["symbol"], reason)

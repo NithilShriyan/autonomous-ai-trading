@@ -2,13 +2,15 @@ import argparse
 import json
 import logging
 import time
-from datetime import datetime, time as clock_time
+from datetime import date, datetime, time as clock_time
 from pathlib import Path
+from typing import Collection
 
 import httpx
 
 from backend.auto import core
 from backend.live_trading.alerts import start_alerts
+from backend.live_trading.authorization import authorization_is_active
 from backend.brokers.angelone import AngelOneClient, AngelOneError
 from backend.core.config import get_settings
 from backend.db.session import SessionLocal
@@ -27,6 +29,23 @@ from backend.trading_worker.persistent_cycle_guard import (
 
 
 log = logging.getLogger("angelone-live")
+
+
+def is_market_session(
+    now: datetime,
+    holidays: Collection[date],
+    *,
+    start: clock_time = clock_time(9, 15),
+    end: clock_time = clock_time(15, 15),
+) -> bool:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("MARKET_CLOCK_MUST_BE_TIMEZONE_AWARE")
+    local_now = now.astimezone(IST)
+    return (
+        local_now.weekday() < 5
+        and local_now.date() not in holidays
+        and start <= local_now.time() < end
+    )
 
 
 def _verify_public_ip(settings) -> None:
@@ -60,6 +79,8 @@ def main() -> None:
 
     settings = get_settings()
     runner = LiveRunnerConfig()
+    authorization_path = Path(runner.state_dir) / "auto_authorization.json"
+    authorization_check = lambda: authorization_is_active(authorization_path)
     Path(runner.state_dir).mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=logging.INFO,
@@ -75,7 +96,11 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     start_alerts(settings)
     client = AngelOneClient(settings)
-    broker = AngelOneLiveBroker(client, settings)
+    broker = AngelOneLiveBroker(
+        client,
+        settings,
+        authorization_check=authorization_check,
+    )
 
     if args.command == "check":
         _prepare_account(client, settings)
@@ -90,12 +115,24 @@ def main() -> None:
         print("No order was submitted.")
         return
 
+    if settings.trading_mode != "AUTO" or not settings.live_trading_enabled:
+        log.info("Trading mode is %s; live worker remains disabled", settings.trading_mode)
+        return
+    if not authorization_check():
+        raise AngelOneError("ANGELONE_AUTO_AUTHORIZATION_REQUIRED")
     strategy = core.load_active()
+    validate_live_configuration(
+        settings,
+        runner,
+        strategy,
+        authorization_check=authorization_check,
+    )
     while True:
         now = datetime.now(IST)
-        if (
-            now.weekday() < 5
-            and clock_time(9, 30) <= now.time() < clock_time(15, 15)
+        if is_market_session(
+            now,
+            runner.holiday_dates,
+            start=clock_time(9, 30),
         ):
             break
         log.info("Waiting for the NSE cash session to open")
@@ -116,7 +153,12 @@ def main() -> None:
             if item and item["symbol"] not in symbols:
                 symbols.append(item["symbol"])
     strategy = strategy.model_copy(update={"symbols": symbols})
-    validate_live_configuration(settings, runner, strategy)
+    validate_live_configuration(
+        settings,
+        runner,
+        strategy,
+        authorization_check=authorization_check,
+    )
     log.info("Watchlist: %s", ", ".join(symbols))
     instruments = broker.resolve_instruments(
         strategy.symbols,
@@ -156,9 +198,9 @@ def main() -> None:
         )
         while True:
             now = datetime.now(IST)
-            market_open = (
-                now.weekday() < 5
-                and clock_time(9, 15) <= now.time() < clock_time(15, 15)
+            market_open = is_market_session(
+                now,
+                runner.holiday_dates,
             )
             if market_open or engine.state["position"] or engine.state["pending"]:
                 try:

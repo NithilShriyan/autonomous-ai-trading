@@ -41,7 +41,7 @@ class PersistentCycleStatus:
 
 class PersistentCycleGuard:
     """
-    Serialize paper cycles with a short-lived SQLite lease.
+    Serialize trading cycles with a short-lived SQLite lease.
 
     The lease is committed before the callback runs, so external API calls
     never hold a SQLite write transaction.

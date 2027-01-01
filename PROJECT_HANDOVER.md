@@ -2,9 +2,9 @@
 
 ## Current phase
 
-**HMM build prompt Phase 1** is implemented and validated locally; it is ready for the
-requested commit/push to `main`. Phase 0 is complete on `main` (`0d422db`, followed by
-handover commit `8db401b`). Do not start Phase 2 in the same change.
+**HMM build prompt Phase 1** is implemented, validated, and pushed to GitHub `main` in
+commit `3a39719`. Phase 0 is complete on `main` (`0d422db`, followed by handover commit
+`8db401b`). Do not start Phase 2 in the same change.
 
 ## Owner decisions and non-negotiable safety
 

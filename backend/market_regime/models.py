@@ -51,3 +51,24 @@ class RegimeState:
     timestamp: datetime
     is_confirmed: bool
     consecutive_bars: int
+
+
+@dataclass(frozen=True)
+class Signal:
+    """A strategy-produced, HMM-aware allocation signal."""
+
+    symbol: str
+    direction: str
+    confidence: float
+    entry_price: float
+    stop_loss: float
+    take_profit: float | None
+    position_size_pct: float
+    leverage: float
+    regime_id: int
+    regime_name: str
+    regime_probability: float
+    timestamp: datetime
+    reasoning: str
+    strategy_name: str
+    metadata: dict

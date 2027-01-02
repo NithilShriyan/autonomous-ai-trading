@@ -2,10 +2,11 @@
 
 ## Current phase
 
-**HMM build prompt Phase 2** is implemented, validated, and pushed to GitHub `main` in
-commit `ff0f9f5`. Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
+**HMM build prompt Phase 3** is implemented and validated locally; its implementation
+is awaiting its Phase 3 commit and push. Phase 2 is on `main` in commit `e842e3e`.
+Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
 `main` (`0d422db`, followed by handover commit `8db401b`).
-Do not start Phase 3 in the same change.
+Do not start Phase 4 in the same change.
 
 ## Owner decisions and non-negotiable safety
 
@@ -116,8 +117,30 @@ Do not start Phase 3 in the same change.
 - No live account, order, worker, cloud, Docker image, or frontend build was exercised
   for this HMM-only phase.
 
+## Phase 3 outcomes
+
+- Added independent SMA50 trend and EMA9/EMA21+RSI strategies with completed-bar signals.
+- Added HMM volatility-ranked allocation and a StrategyOrchestrator that caps position
+  size, uncertainty halves size and forces 1.0x leverage.
+- Added delivery and intraday walk-forward backtesting, next-session-open delivery fills,
+  0.05% slippage assumptions, and Indian buy/sell cost estimates.
+- Added CSV, synthetic, and optional Yahoo public OHLCV providers. The Angel One read-only
+  provider path is not yet wired into the offline CLI; no local credentials were found.
+- Reports separate verified and unverified sources and never mark CSV, public, or synthetic
+  data as broker-verified. Live flags and live order submission remain disabled.
+- Added a CLI and comparison report that independently records both strategy outcomes and
+  selects the walk-forward candidate by Sharpe, then return and drawdown.
+
+## Phase 3 validation gate
+
+- Focused strategy, data, walk-forward, and CLI tests: **8 passed**.
+- Full Python test suite: **198 passed**.
+- Synthetic HMM walk-forwards and report CSV/JSON generation passed locally.
+- No public, Angel One, or uploaded real-market OHLCV was validated; do not treat
+  synthetic results as market performance or live-trading approval.
+
 ## Next phase
 
-Phase 3 is allocation and separate DELIVERY/INTRADAY backtests from sections 5 and 11
-of `docs/HMM_BUILD_PROMPT.md`. Stop for the owner's approval of each product as
-required by the phase gate.
+Phase 4 is the independent Safety layer from section 6 of
+`docs/HMM_BUILD_PROMPT.md`. Live order submission and live account validation remain
+out of scope until the later broker and main-loop phases.

@@ -62,6 +62,16 @@ for the account. The sample capital is only a placeholder, and the risk-free
 rate is unset until the current RBI 91-day T-bill yield is verified. HMM output
 does not authorize or influence live orders.
 
+Phase 3 provides offline SMA50 and EMA/RSI walk-forward allocation backtests:
+
+```powershell
+py -3.12 main.py --backtest --symbols SBIN-EQ --start 2016-01-01 --end 2022-01-01 --product delivery --data-source synthetic --output-dir backtest_output
+```
+
+Use `--data-source csv --csv <path>` for a reviewed CSV or `--data-source yahoo`
+for public historical data. Synthetic, public, and CSV reports are not broker-
+verified or approved for live trading.
+
 ## Docker Compose
 
 Compose runs one API, one frontend, and a persistent SQLite volume. The API

@@ -2,8 +2,8 @@
 
 ## Current phase
 
-**HMM build prompt Phase 3** is implemented and validated locally; its implementation
-is awaiting its Phase 3 commit and push. Phase 2 is on `main` in commit `e842e3e`.
+**HMM build prompt Phase 3** is implemented, validated, and pushed to GitHub `main`
+in commit `85fb547`. Phase 2 is on `main` in commit `e842e3e`.
 Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
 `main` (`0d422db`, followed by handover commit `8db401b`).
 Do not start Phase 4 in the same change.

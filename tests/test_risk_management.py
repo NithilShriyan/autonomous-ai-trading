@@ -8,6 +8,7 @@ from backend.risk_management.models import (
     RiskSettings,
     TradeRequest,
 )
+from backend.live_trading.engine import _quote_spread
 
 
 def make_request(**overrides):
@@ -321,3 +322,19 @@ def test_circuit_breaker_update_tracks_current_equity(tmp_path):
 
     breaker.update(Decimal("100"))
     assert breaker.current_equity == Decimal("9600")
+
+
+def test_quote_spread_extracts_bid_and_ask():
+    bid, ask = _quote_spread(
+        {"ltp": "100", "bid": "99.60", "ask": "100.40"}
+    )
+
+    assert bid == Decimal("99.60")
+    assert ask == Decimal("100.40")
+
+
+def test_quote_spread_is_unavailable_when_fields_are_missing():
+    bid, ask = _quote_spread({"ltp": "100"})
+
+    assert bid is None
+    assert ask is None

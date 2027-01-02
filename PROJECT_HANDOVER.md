@@ -167,7 +167,8 @@ live order submission remain out of scope until later phases.
 
 - Focused safety, startup, and live-safety tests: **55 passed**.
 - Post-audit safety and live-safety tests: **67 passed**.
-- Full Python test suite: **243 passed**, with upstream/deprecation warnings.
+- Limitation-closure live breaker tests: **66 passed**.
+- Full Python test suite: **248 passed**, with upstream/deprecation warnings.
 - `compileall` for `backend`, `tests`, and `migrations`: **passed**.
 - `git diff --check`: **passed**.
 - Live account access and live order submission were not exercised.
@@ -183,6 +184,17 @@ Post-push audit corrections:
   a one-position 100% configuration.
 - Live entry validation reads broker position count and current exposure instead of
   reporting zero open positions.
+
+Phase 4 limitation closure:
+
+- Persisted daily, weekly, and peak equity baselines plus breaker history in live state.
+- Added per-tick portfolio-equity and circuit-breaker evaluation.
+- Added close-all order cancellation and broker-position liquidation requests.
+- Added explicit owner-confirmation peak-lock clearing.
+- Added live sector-exposure calculation from the configured symbol-to-sector map.
+- Added 60-day rolling correlation against open positions.
+- Added bid/ask spread extraction and spread rejection when quote fields are present.
+- Kept live order submission disabled and did not authenticate or place live orders.
 
 ## Next phase
 

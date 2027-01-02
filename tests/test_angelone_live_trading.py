@@ -601,6 +601,16 @@ class DisconnectedFeed:
         raise AngelOneError("ANGELONE_FEED_DISCONNECTED")
 
 
+class LiveQuoteFeed:
+    def quote(self, *_args, **_kwargs):
+        return MarketTick(
+            token="3045",
+            price=Decimal("100"),
+            exchange_time=datetime(2027, 1, 2, 10, 0, tzinfo=timezone.utc),
+            received_at=datetime(2027, 1, 2, 10, 0, tzinfo=timezone.utc),
+        )
+
+
 def position_row(quantity=1):
     return {
         "producttype": "INTRADAY",
@@ -646,6 +656,64 @@ def engine_with_open_position(tmp_path, *, now, broker=None, feed=None):
         "stop_order_id": "stop-1",
     }
     return engine, broker
+
+
+def test_close_all_cancels_orders_and_submits_sell(tmp_path):
+    now = datetime(2027, 1, 2, 10, 0, tzinfo=IST)
+    engine, broker = engine_with_open_position(
+        tmp_path,
+        now=now,
+        feed=LiveQuoteFeed(),
+    )
+
+    engine.close_all_positions("MAX_DRAWDOWN_FROM_PEAK")
+
+    assert engine.state["halted"] == "MAX_DRAWDOWN_FROM_PEAK"
+    assert not broker.positions
+    assert any(
+        order.get("side") == "SELL"
+        or (order.get("status") == "complete" and order.get("averageprice"))
+        for order in broker.orders
+    )
+
+
+def test_peak_lock_requires_owner_confirmation(tmp_path):
+    now = datetime(2027, 1, 2, 10, 0, tzinfo=IST)
+    engine, _ = engine_with_open_position(
+        tmp_path,
+        now=now,
+        feed=LiveQuoteFeed(),
+    )
+    engine.circuit_breaker.lock_path.write_text(
+        "MAX_DRAWDOWN_FROM_PEAK",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(PermissionError):
+        engine.clear_peak_lock("wrong")
+
+    assert engine.clear_peak_lock("CONFIRM_CLEAR_PEAK_LOCK")
+    assert not engine.circuit_breaker.lock_path.exists()
+
+
+def test_portfolio_peak_breaker_persists_and_close_all(tmp_path):
+    now = datetime(2027, 1, 2, 10, 0, tzinfo=IST)
+    engine, broker = engine_with_open_position(
+        tmp_path,
+        now=now,
+        feed=LiveQuoteFeed(),
+    )
+    engine.state["daily_start"] = "10000"
+    engine.state["weekly_start"] = "10000"
+    engine.state["peak_equity"] = "10000"
+    engine.state["current_equity"] = "8900"
+
+    triggers = engine._check_portfolio_breakers(now)
+
+    assert "MAX_DRAWDOWN_FROM_PEAK" in triggers
+    assert engine.state["breaker_status"] == "PEAK_HALT"
+    assert engine.state["halted"] == "MAX_DRAWDOWN_FROM_PEAK"
+    assert engine.circuit_breaker.lock_path.exists()
 
 
 def test_emergency_stop_exits_when_websocket_feed_is_disconnected(tmp_path):

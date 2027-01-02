@@ -21,7 +21,7 @@ from backend.live_trading.config import LiveRunnerConfig
 from backend.live_trading.market_feed import AngelOneMarketFeed
 from backend.risk_management.configuration import configured_risk_settings
 from backend.risk_management.engine import RiskManagementEngine
-from backend.risk_management.models import TradeRequest
+from backend.risk_management.models import CircuitBreaker, TradeRequest
 from backend.trading_worker.live_strategy import (
     LiveStrategyConfig,
     StrategySignal,
@@ -60,6 +60,29 @@ def _tick_price(
         (value / tick_size).to_integral_value(rounding=rounding)
         * tick_size
     )
+
+
+def _quote_spread(rest: object) -> tuple[Decimal | None, Decimal | None]:
+    if not isinstance(rest, dict):
+        return None, None
+    bid_keys = ("bid", "best_bid", "buyprice", "buy_price")
+    ask_keys = ("ask", "best_ask", "sellprice", "sell_price")
+    bid = next((rest.get(key) for key in bid_keys if rest.get(key) is not None), None)
+    ask = next((rest.get(key) for key in ask_keys if rest.get(key) is not None), None)
+    try:
+        bid_value = Decimal(str(bid)) if bid is not None else None
+        ask_value = Decimal(str(ask)) if ask is not None else None
+    except (ArithmeticError, TypeError, ValueError):
+        return None, None
+    if bid_value is not None and (
+        not bid_value.is_finite() or bid_value <= 0
+    ):
+        bid_value = None
+    if ask_value is not None and (
+        not ask_value.is_finite() or ask_value <= 0
+    ):
+        ask_value = None
+    return bid_value, ask_value
 
 
 def validate_live_configuration(
@@ -130,6 +153,26 @@ class AngelOneLiveEngine:
         self.state_path = self.directory / "state.json"
         self.state = self._load_state()
         self.instruments: dict[str, NSEEquityInstrument] = {}
+        self.circuit_breaker = CircuitBreaker(
+            configured_risk_settings(settings),
+            initial_equity=Decimal(str(settings.initial_capital)),
+            lock_path=(
+                Path(runner.state_dir)
+                / configured_risk_settings(settings).halt_lock_path
+            ),
+        )
+        self.circuit_breaker.daily_start = Decimal(
+            self.state["daily_start"]
+        )
+        self.circuit_breaker.weekly_start = Decimal(
+            self.state["weekly_start"]
+        )
+        self.circuit_breaker.peak_equity = Decimal(
+            self.state["peak_equity"]
+        )
+        self.circuit_breaker.current_equity = Decimal(
+            self.state["current_equity"]
+        )
 
     def _load_state(self) -> dict:
         default = {
@@ -137,10 +180,17 @@ class AngelOneLiveEngine:
             "trades": 0,
             "gross_pnl": "0",
             "estimated_costs": "0",
+            "weekly_pnl": "0",
             "halted": None,
             "position": None,
             "pending": None,
             "last_candle": {},
+            "daily_start": str(self.settings.initial_capital),
+            "weekly_start": str(self.settings.initial_capital),
+            "peak_equity": str(self.settings.initial_capital),
+            "current_equity": str(self.settings.initial_capital),
+            "breaker_status": "NORMAL",
+            "breaker_history": [],
         }
         if not self.state_path.exists():
             return default
@@ -148,6 +198,17 @@ class AngelOneLiveEngine:
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise AngelOneError("ANGELONE_STATE_FILE_INVALID") from None
+        for key, value in {
+            "daily_start": str(self.settings.initial_capital),
+            "weekly_start": str(self.settings.initial_capital),
+            "peak_equity": str(self.settings.initial_capital),
+            "current_equity": str(self.settings.initial_capital),
+            "weekly_pnl": "0",
+            "breaker_status": "NORMAL",
+            "breaker_history": [],
+        }.items():
+            if key not in state:
+                state[key] = value
         required = set(default)
         if (
             not isinstance(state, dict)
@@ -172,6 +233,48 @@ class AngelOneLiveEngine:
     def reload_state(self) -> None:
         self.state = self._load_state()
 
+    def _portfolio_equity(self) -> Decimal:
+        """Calculate live portfolio equity from cash plus broker position marks."""
+        available_cash = getattr(self.broker, "available_cash", None)
+        if callable(available_cash):
+            cash = available_cash()
+            broker_cash_available = True
+        else:
+            cash = Decimal(self.state["current_equity"])
+            broker_cash_available = False
+        equity = cash
+        if not broker_cash_available:
+            return equity
+        get_positions = getattr(self.broker, "get_positions", None)
+        if not callable(get_positions):
+            return equity
+        rows = get_positions()
+        if not isinstance(rows, list):
+            raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise AngelOneError("ANGELONE_POSITIONS_RESPONSE_INVALID")
+            if row.get("producttype") != "INTRADAY":
+                continue
+            try:
+                quantity = abs(int(row["netqty"]))
+                price = Decimal(str(row.get("ltp") or row.get("averageprice") or "0"))
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                raise AngelOneError("ANGELONE_PORTFOLIO_MARK_INVALID") from None
+            if quantity == 0:
+                continue
+            if price <= 0:
+                position = self.state.get("position")
+                if (
+                    isinstance(position, dict)
+                    and str(row.get("tradingsymbol")) == str(position.get("symbol"))
+                ):
+                    price = Decimal(str(position["entry_price"]))
+                else:
+                    raise AngelOneError("ANGELONE_PORTFOLIO_MARK_INVALID")
+            equity += Decimal(quantity) * price
+        return equity
+
     def halt(self, reason: str) -> None:
         if self.state["halted"] != reason:
             log.critical("Live trading halted: %s", reason)
@@ -190,6 +293,11 @@ class AngelOneLiveEngine:
         previous_halt = self.state["halted"]
         if previous_halt is None:
             return True
+        if previous_halt == "MAX_DRAWDOWN_FROM_PEAK":
+            lock_path = self.circuit_breaker.lock_path
+            if lock_path.exists():
+                self.halt("PEAK_DRAWDOWN_LOCK_REQUIRES_OWNER_CONFIRMATION")
+                return False
         requested_at = datetime.now(timezone.utc).isoformat()
         try:
             self._append_audit(
@@ -243,6 +351,8 @@ class AngelOneLiveEngine:
         previous_halt = self.state["halted"]
         if previous_halt in DAILY_RESET_HALT_REASONS:
             previous_halt = None
+        equity = self._portfolio_equity()
+        equity_text = str(equity)
         self.state.update(
             date=today,
             trades=0,
@@ -250,8 +360,212 @@ class AngelOneLiveEngine:
             estimated_costs="0",
             halted=previous_halt,
             last_candle={},
+            daily_start=equity_text,
+            current_equity=equity_text,
+            breaker_status="NORMAL",
         )
+        week = datetime.fromisoformat(today).isocalendar()
+        week_key = (week.year, week.week)
+        prior_week = self.state.get("active_week")
+        if prior_week != list(week_key):
+            self.state["weekly_start"] = equity_text
+            self.state["active_week"] = list(week_key)
+            self.state["weekly_pnl"] = "0"
+        if "peak_equity" not in self.state:
+            self.state["peak_equity"] = equity_text
+        else:
+            peak = Decimal(self.state["peak_equity"])
+            self.state["peak_equity"] = str(max(peak, equity))
+        self.circuit_breaker.daily_start = equity
+        self.circuit_breaker.weekly_start = (
+            equity
+            if prior_week != list(week_key)
+            else Decimal(self.state["weekly_start"])
+        )
+        self.circuit_breaker.peak_equity = Decimal(self.state["peak_equity"])
+        self.circuit_breaker.current_equity = equity
+        self.circuit_breaker.status = "NORMAL"
         self.save()
+
+    def _check_portfolio_breakers(self, now: datetime) -> list[str]:
+        """Evaluate and persist shared portfolio circuit breakers on every tick."""
+        try:
+            equity = self._portfolio_equity()
+        except AngelOneError:
+            self.halt("PORTFOLIO_EQUITY_UNAVAILABLE")
+            return []
+        positions = self._open_intraday_positions(
+            self.broker.get_positions()
+        )
+        self.circuit_breaker.daily_start = Decimal(
+            self.state["daily_start"]
+        )
+        self.circuit_breaker.weekly_start = Decimal(
+            self.state["weekly_start"]
+        )
+        self.circuit_breaker.peak_equity = Decimal(
+            self.state["peak_equity"]
+        )
+        triggers = self.circuit_breaker.check(
+            equity,
+            timestamp=now,
+            positions={row["tradingsymbol"]: {} for row in positions},
+            regime=self.state.get("regime"),
+        )
+        self.state["current_equity"] = str(equity)
+        self.state["daily_start"] = str(self.circuit_breaker.daily_start)
+        self.state["weekly_start"] = str(self.circuit_breaker.weekly_start)
+        self.state["peak_equity"] = str(self.circuit_breaker.peak_equity)
+        self.state["breaker_status"] = self.circuit_breaker.status
+        history = self.circuit_breaker.get_history()
+        self.state["breaker_history"] = history[-100:]
+        self.save()
+        for trigger in triggers:
+            self._append_audit(
+                {
+                    "action": "circuit_breaker_trigger",
+                    "reason": trigger,
+                    "timestamp": now.isoformat(),
+                    "equity": str(equity),
+                    "daily_start": self.state["daily_start"],
+                    "weekly_start": self.state["weekly_start"],
+                    "peak_equity": self.state["peak_equity"],
+                }
+            )
+        halt_triggers = {
+            "DAILY_DRAWDOWN_HALT",
+            "WEEKLY_DRAWDOWN_HALT",
+            "MAX_DRAWDOWN_FROM_PEAK",
+        }
+        if halt_triggers.intersection(triggers):
+            reason = sorted(halt_triggers.intersection(triggers))[0]
+            self.halt(reason)
+            self.close_all_positions(reason)
+        return triggers
+
+    def close_all_positions(self, reason: str) -> None:
+        """Cancel active orders and close every broker intraday position."""
+        if self.state["halted"] is None:
+            self.halt(reason)
+        try:
+            rows = self.broker.get_order_book()
+        except AngelOneError:
+            self.halt("BROKER_ORDER_STATUS_UNAVAILABLE_DURING_CLOSE_ALL")
+            return
+        for row in rows:
+            if not isinstance(row, dict):
+                self.halt("BROKER_ORDER_BOOK_INVALID_DURING_CLOSE_ALL")
+                return
+            if self._status(row) not in ACTIVE_ORDER_STATUSES:
+                continue
+            order_id = str(row.get("orderid") or "")
+            variety = str(row.get("variety") or NORMAL_ORDER).upper()
+            if not order_id:
+                self.halt("BROKER_ORDER_ID_MISSING_DURING_CLOSE_ALL")
+                return
+            try:
+                self.broker.cancel_order(
+                    order_id,
+                    STOP_ORDER if "STOP" in variety else NORMAL_ORDER,
+                )
+            except AngelOneError:
+                self.halt("BROKER_CLOSE_ALL_CANCEL_UNKNOWN")
+                return
+
+        position = self.state["position"]
+        if position:
+            instrument = self.instruments.get(position["symbol"])
+            if instrument is None:
+                try:
+                    resolved = self.broker.resolve_instruments(
+                        [position["symbol"]],
+                        self.directory,
+                        self.now().date().isoformat(),
+                    )
+                    instrument = resolved.get(position["symbol"])
+                except AngelOneError:
+                    instrument = None
+            if instrument is None:
+                self.halt("BROKER_CLOSE_ALL_INSTRUMENT_UNAVAILABLE")
+                return
+            self.close_position(instrument, reason)
+
+        try:
+            raw_positions = self.broker.get_positions()
+            opened = self._open_intraday_positions(raw_positions)
+        except AngelOneError:
+            self.halt("BROKER_CLOSE_ALL_POSITION_STATUS_UNAVAILABLE")
+            return
+        for row in opened:
+            symbol = row["tradingsymbol"]
+            instrument = self.instruments.get(symbol)
+            if instrument is None:
+                try:
+                    resolved = self.broker.resolve_instruments(
+                        [symbol],
+                        self.directory,
+                        self.now().date().isoformat(),
+                    )
+                    instrument = resolved.get(symbol)
+                except AngelOneError:
+                    instrument = None
+            if instrument is None:
+                self.halt("BROKER_CLOSE_ALL_INSTRUMENT_UNAVAILABLE")
+                return
+            try:
+                tick = self.feed.quote(
+                    instrument.token,
+                    self.runner.quote_max_age_seconds,
+                )
+            except AngelOneError:
+                self.halt("BROKER_CLOSE_ALL_PRICE_UNAVAILABLE")
+                return
+            price = _tick_price(
+                tick.price * Decimal("0.997"),
+                instrument.tick_size,
+            )
+            self._submit(
+                kind="SELL",
+                instrument=instrument,
+                quantity=abs(int(row["quantity"])),
+                price=price,
+                variety=NORMAL_ORDER,
+                trigger=None,
+            )
+        self._append_audit(
+            {
+                "action": "close_all_requested",
+                "reason": reason,
+                "timestamp": self.now().isoformat(),
+                "positions": len(opened),
+            }
+        )
+
+    def clear_peak_lock(
+        self,
+        owner_confirmation: str,
+    ) -> bool:
+        """Clear peak breaker state only with explicit owner confirmation."""
+        if owner_confirmation != "CONFIRM_CLEAR_PEAK_LOCK":
+            raise PermissionError("EXPLICIT_OWNER_CONFIRMATION_REQUIRED")
+        phase4_settings = configured_risk_settings(self.settings)
+        breaker = CircuitBreaker(
+            phase4_settings,
+            initial_equity=Decimal(self.state["peak_equity"]),
+            lock_path=self.circuit_breaker.lock_path,
+        )
+        cleared = breaker.clear_peak_lock(owner_confirmation)
+        if cleared:
+            self.state["breaker_status"] = "NORMAL"
+            self.state["halted"] = None
+            self.save()
+            self._append_audit(
+                {
+                    "action": "peak_breaker_lock_cleared",
+                    "timestamp": self.now().isoformat(),
+                }
+            )
+        return cleared
 
     def reconcile(self) -> bool:
         """Require saved orders and positions to agree with Angel One."""
@@ -547,6 +861,20 @@ class AngelOneLiveEngine:
                 return
         if self.state["position"]:
             self.manage_position(local_now, stop_requested)
+            breaker_triggers = self._check_portfolio_breakers(local_now)
+            if (
+                self.state["halted"]
+                or {"DAILY_DRAWDOWN_HALT", "WEEKLY_DRAWDOWN_HALT",
+                    "MAX_DRAWDOWN_FROM_PEAK"}.intersection(breaker_triggers)
+            ):
+                return
+            return
+        breaker_triggers = self._check_portfolio_breakers(local_now)
+        if (
+            self.state["halted"]
+            or {"DAILY_DRAWDOWN_HALT", "WEEKLY_DRAWDOWN_HALT",
+                "MAX_DRAWDOWN_FROM_PEAK"}.intersection(breaker_triggers)
+        ):
             return
         if (
             self.state["halted"]
@@ -612,6 +940,73 @@ class AngelOneLiveEngine:
             self.enter(symbol, instrument, signal)
             return
 
+    def _candle_closes(
+        self,
+        instrument: NSEEquityInstrument,
+        now: datetime,
+    ) -> list[float]:
+        try:
+            candles = self.broker.client.get_candles(
+                exchange="NSE",
+                symbol_token=instrument.token,
+                interval="ONE_DAY",
+                from_date=(now - timedelta(days=75)).strftime("%Y-%m-%d"),
+                to_date=now.strftime("%Y-%m-%d"),
+            )
+        except AngelOneError:
+            return []
+        closes: list[float] = []
+        if not isinstance(candles, list):
+            return []
+        for row in candles:
+            if not isinstance(row, list) or len(row) < 5:
+                continue
+            try:
+                closes.append(float(row[4]))
+            except (TypeError, ValueError):
+                continue
+        return closes
+
+    def _max_position_correlation(
+        self,
+        symbol: str,
+        instrument: NSEEquityInstrument,
+        now: datetime,
+        broker_positions: list[dict],
+    ) -> Decimal | None:
+        target_closes = self._candle_closes(instrument, now)
+        if len(target_closes) < 61:
+            return None
+        target_returns = [
+            target_closes[index] / target_closes[index - 1] - 1
+            for index in range(1, len(target_closes))
+        ]
+        correlations: list[Decimal] = []
+        for row in broker_positions:
+            if not isinstance(row, dict) or not row.get("netqty"):
+                continue
+            held_symbol = str(row.get("tradingsymbol") or "")
+            if not held_symbol or held_symbol == symbol:
+                continue
+            held_instrument = self.instruments.get(held_symbol)
+            if held_instrument is None:
+                continue
+            held_closes = self._candle_closes(held_instrument, now)
+            if len(held_closes) < 61:
+                continue
+            held_returns = [
+                held_closes[index] / held_closes[index - 1] - 1
+                for index in range(1, len(held_closes))
+            ]
+            correlation = RiskManagementEngine.correlation(
+                target_returns,
+                held_returns,
+                window_days=60,
+            )
+            if correlation is not None:
+                correlations.append(correlation)
+        return max(correlations) if correlations else None
+
     def enter(
         self,
         symbol: str,
@@ -631,6 +1026,7 @@ class AngelOneLiveEngine:
             rest.get("ltp") if isinstance(rest, dict) else None,
             "ANGELONE_QUOTE_RESPONSE_INVALID",
         )
+        bid_price, ask_price = _quote_spread(rest)
         if abs(tick.price - rest_price) / rest_price > Decimal("0.01"):
             self.halt("ANGELONE_MARKET_FEED_PRICE_MISMATCH")
             return
@@ -660,6 +1056,9 @@ class AngelOneLiveEngine:
             return
         open_positions = 0
         current_exposure = Decimal("0")
+        sector_exposure = Decimal("0")
+        sector_map = configured_risk_settings(self.settings).sector_map
+        target_sector = sector_map.get(symbol)
         for row in broker_positions:
             if not isinstance(row, dict):
                 self.halt("ANGELONE_POSITIONS_RESPONSE_INVALID")
@@ -673,6 +1072,18 @@ class AngelOneLiveEngine:
             if quantity:
                 open_positions += 1
                 current_exposure += abs(Decimal(quantity) * price)
+                held_symbol = str(row.get("tradingsymbol") or "")
+                if (
+                    target_sector is not None
+                    and sector_map.get(held_symbol) == target_sector
+                ):
+                    sector_exposure += abs(Decimal(quantity) * price)
+        correlation = self._max_position_correlation(
+            symbol,
+            instrument,
+            self.now(),
+            broker_positions,
+        )
         risk_settings = configured_risk_settings(self.settings).model_copy(
             update={
                 "max_trade_value": min(
@@ -693,13 +1104,22 @@ class AngelOneLiveEngine:
                 available_cash=cash,
                 buying_power=cash,
                 account_equity=account_equity,
+                bid_price=bid_price,
+                ask_price=ask_price,
+                correlation=correlation,
                 daily_realized_pnl=(
                     Decimal(self.state["gross_pnl"])
                     - Decimal(self.state["estimated_costs"])
                 ),
+                weekly_realized_pnl=(
+                    Decimal(self.state.get("weekly_pnl", "0"))
+                    - Decimal(self.state["estimated_costs"])
+                ),
+                peak_equity=Decimal(self.state["peak_equity"]),
                 open_positions=0,
                 current_positions=open_positions,
                 current_exposure=current_exposure,
+                sector_exposure=sector_exposure,
                 sector=sector,
             )
         )
@@ -1144,11 +1564,14 @@ class AngelOneLiveEngine:
             if position is None or filled > int(position["quantity"]):
                 self.halt("UNEXPECTED_BROKER_SELL_FILL")
                 return False
+            realized = (
+                price - Decimal(position["entry_price"])
+            ) * filled
             self.state["gross_pnl"] = str(
-                Decimal(self.state["gross_pnl"])
-                + (
-                    price - Decimal(position["entry_price"])
-                ) * filled
+                Decimal(self.state["gross_pnl"]) + realized
+            )
+            self.state["weekly_pnl"] = str(
+                Decimal(self.state.get("weekly_pnl", "0")) + realized
             )
             position["quantity"] -= filled
             log.warning("SOLD %s x%s at %s", position["symbol"], filled, price)

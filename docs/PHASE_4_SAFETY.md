@@ -46,11 +46,11 @@ Caps and allocation targets must remain separately visible in monitoring.
 
 ## Limitations
 
-- Broker account, quote, and live fill data are not yet implemented by this
-  phase.
-- Existing live integration consumes the safety engine, but live order
-  submission remains disabled and broker behavior is not account-verified.
-- Sector, correlation, quote-spread, and portfolio-state inputs must be
-  supplied by later broker/main-loop integration.
-- Daily/weekly/peak baselines, lock reset, and close-all execution require the
-  live portfolio/circuit-breaker loop before they can be considered broker-live.
+- Live broker, quote, and fill integration consumes the safety engine. Live
+  order submission remains disabled unless the repository's explicit enablement
+  gates are separately configured and approved.
+- Broker account behavior is not verified without a real-account run.
+- Bid/ask spread is applied only when the broker quote response provides
+  `bid`/`ask` or the supported buy/sell aliases.
+- Rolling correlation uses broker one-day candles and requires at least 61
+  usable observations.

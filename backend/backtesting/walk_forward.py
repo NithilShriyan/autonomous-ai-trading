@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from math import floor
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -14,6 +14,7 @@ import pandas as pd
 from backend.backtesting.costs import CostConfiguration, TradingCostCalculator
 from backend.core.trading_settings import TradingSettings
 from backend.market_data.validator import validate_ohlcv
+from backend.market_data.trading_calendar import NSETradingCalendar
 from backend.market_regime.feature_engineering import create_regime_features
 from backend.market_regime.hmm_engine import HMMRegimeEngine
 from backend.market_regime.regime_strategies import (
@@ -67,6 +68,24 @@ class WalkForwardBacktester:
     ) -> WalkForwardResult:
         data = validate_ohlcv(bars)
         timeframe = "1d" if product == "DELIVERY" else "5m"
+        calendar = NSETradingCalendar.from_iso_dates(
+            self.settings.market_holidays
+        )
+        local_dates = (
+            data["timestamp"]
+            .dt.tz_convert(ZoneInfo("Asia/Kolkata"))
+            .dt.date
+        )
+        if any(not calendar.is_session_day(day) for day in local_dates):
+            raise ValueError("BACKTEST_DATA_CONTAINS_NON_TRADING_SESSION")
+        if (
+            product == "DELIVERY"
+            and self.settings.backtest.delivery_execution_model
+            == "PRE_CLOSE_5M_NEXT_OPEN"
+        ):
+            raise ValueError(
+                "DELIVERY_PRECLOSE_5M_MODEL_REQUIRES_INTRADAY_EXECUTION_DATA"
+            )
         if product == "DELIVERY":
             train_window = self.settings.backtest.train_window
             test_window = self.settings.backtest.test_window
@@ -242,6 +261,7 @@ class WalkForwardBacktester:
                 self.settings,
                 [strategy],
                 engine.regime_infos,
+                select_by_regime=False,
             )
             test_end_timestamp = test_features.index[-1]
             raw_start = int(raw_index.loc[train_features.index[-1]]) + 1
@@ -250,6 +270,7 @@ class WalkForwardBacktester:
                 timestamp = raw_timestamps[raw_idx]
                 local_time = timestamp.tz_convert(ZoneInfo("Asia/Kolkata"))
                 today = local_time.date()
+                local_clock = local_time.time().replace(tzinfo=None)
                 iso_week = (local_time.isocalendar().year, local_time.isocalendar().week)
                 if active_day != today:
                     if equity_curve:
@@ -302,6 +323,47 @@ class WalkForwardBacktester:
                             "reason": "MAX_DRAWDOWN_FROM_PEAK",
                         }
                     )
+                squareoff_at = self.settings.backtest.intraday_square_off
+                bar_close_time = (
+                    (
+                        datetime.combine(local_time.date(), local_clock)
+                        + timedelta(minutes=5)
+                    ).time()
+                    if product == "INTRADAY"
+                    else local_clock
+                )
+                mandatory_squareoff_at_open = (
+                    product == "INTRADAY"
+                    and local_clock >= squareoff_at
+                )
+                mandatory_squareoff_at_close = (
+                    product == "INTRADAY"
+                    and local_clock < squareoff_at
+                    and bar_close_time >= squareoff_at
+                )
+                if mandatory_squareoff_at_open or mandatory_squareoff_at_close:
+                    pending = None
+                    if position is not None:
+                        squareoff_timestamp = (
+                            timestamp
+                            if mandatory_squareoff_at_open
+                            else timestamp + timedelta(minutes=5)
+                        )
+                        squareoff_price = (
+                            raw_open[raw_idx]
+                            if mandatory_squareoff_at_open
+                            else raw_close[raw_idx]
+                        )
+                        close_position(
+                            raw_price=squareoff_price,
+                            signal_price=squareoff_price,
+                            signal_time=squareoff_timestamp.isoformat(),
+                            timestamp=squareoff_timestamp,
+                            reason="INTRADAY_MANDATORY_SQUARE_OFF",
+                        )
+                        fills_per_day[today] = (
+                            fills_per_day.get(today, 0) + 1
+                        )
                 if position is not None and (
                     halt_from_peak
                     or daily_halted
@@ -334,6 +396,11 @@ class WalkForwardBacktester:
                         and not halt_from_peak
                         and not daily_halted
                         and not weekly_halted
+                        and (
+                            product != "INTRADAY"
+                            or local_clock
+                            < self.settings.backtest.intraday_entry_cutoff
+                        )
                     ):
                         if (
                             day_loss >= self.settings.risk.daily_dd_halt
@@ -516,7 +583,21 @@ class WalkForwardBacktester:
                             "confirmed": state.is_confirmed,
                         }
                     )
-                    if raw_idx < len(data) - 1:
+                    if (
+                        raw_idx < len(data) - 1
+                        and not (
+                            product == "INTRADAY"
+                            and local_clock
+                            >= self.settings.backtest.intraday_entry_cutoff
+                        )
+                        and not (
+                            product == "INTRADAY"
+                            and (
+                                mandatory_squareoff_at_open
+                                or mandatory_squareoff_at_close
+                            )
+                        )
+                    ):
                         completed = data.iloc[:raw_idx + 1]
                         signal_list = orchestrator.generate_signals(
                             [symbol],
@@ -629,7 +710,11 @@ class WalkForwardBacktester:
                 signal_price=raw_close[-1],
                 signal_time=final_timestamp.isoformat(),
                 timestamp=final_timestamp,
-                reason="END_OF_DATA",
+                reason=(
+                    "INTRADAY_MANDATORY_SQUARE_OFF"
+                    if product == "INTRADAY"
+                    else "END_OF_DATA"
+                ),
             )
             equity_curve[-1] = float(cash)
         final_equity = float(cash)
@@ -641,6 +726,7 @@ class WalkForwardBacktester:
             trades,
             product,
             regime_history,
+            self.settings.backtest.risk_free_rate,
         )
         benchmark = self._benchmarks(
             initial,
@@ -683,6 +769,7 @@ class WalkForwardBacktester:
         trades: list[dict],
         product: str,
         regime_history: list[dict] | None = None,
+        risk_free_rate: float | None = None,
     ) -> dict:
         values = np.asarray(equity, dtype=float)
         returns = np.diff(np.r_[initial, values]) / np.maximum(
@@ -746,20 +833,44 @@ class WalkForwardBacktester:
         )
         periods_per_year = 252 if product == "DELIVERY" else 252 * 75
         std = float(np.std(returns, ddof=1)) if len(returns) > 1 else 0.0
-        downside = np.minimum(returns, 0)
+        period_risk_free = (
+            (1 + risk_free_rate) ** (1 / periods_per_year) - 1
+            if risk_free_rate is not None
+            else None
+        )
+        excess_returns = (
+            returns - period_risk_free
+            if period_risk_free is not None
+            else None
+        )
+        downside = (
+            np.minimum(excess_returns, 0)
+            if excess_returns is not None
+            else None
+        )
         downside_std = (
             float(np.sqrt(np.mean(np.square(downside))))
-            if len(downside)
+            if downside is not None and len(downside)
             else 0.0
         )
         sharpe = (
-            float(np.mean(returns) / std * np.sqrt(periods_per_year))
-            if std > 0
+            float(
+                np.mean(excess_returns)
+                / np.std(excess_returns, ddof=1)
+                * np.sqrt(periods_per_year)
+            )
+            if excess_returns is not None
+            and len(excess_returns) > 1
+            and np.std(excess_returns, ddof=1) > 0
             else None
         )
         sortino = (
-            float(np.mean(returns) / downside_std * np.sqrt(periods_per_year))
-            if downside_std > 0
+            float(
+                np.mean(excess_returns)
+                / downside_std
+                * np.sqrt(periods_per_year)
+            )
+            if excess_returns is not None and downside_std > 0
             else None
         )
         wins = [trade["net_pnl"] for trade in trades if trade["net_pnl"] > 0]
@@ -882,8 +993,12 @@ class WalkForwardBacktester:
                 if len(daily_returns)
                 else 0.0
             ),
+            "risk_free_rate_annual": risk_free_rate,
             "risk_free_rate_assumption": (
-                "Configured annual risk-free rate is unset; Sharpe uses zero."
+                "Configured annual rate applied as compounded per-period "
+                "excess return."
+                if risk_free_rate is not None
+                else "Annual risk-free rate is unset; Sharpe and Sortino are unavailable."
             ),
             "regime_attribution": regime_attribution,
             "confidence_attribution": confidence_attribution,

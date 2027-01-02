@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.core.trading_settings import configured_initial_capital
+
 
 class RiskSettings(BaseModel):
     """Configurable risk limits for the live execution path."""
@@ -19,7 +21,8 @@ class RiskSettings(BaseModel):
     )
     max_open_positions: int = Field(default=1, ge=1)
     max_trade_value: Decimal = Field(
-        default=Decimal("5000"), gt=0
+        default_factory=lambda: Decimal(str(configured_initial_capital())),
+        gt=0,
     )
 
 

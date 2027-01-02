@@ -149,6 +149,58 @@ class BacktestResult(Base):
     )
 
 
+class BacktestRun(Base):
+    """Reproducible Phase 3 portfolio simulation and its full report."""
+
+    __tablename__ = "backtest_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+    product: Mapped[str] = mapped_column(String(20), nullable=False)
+    data_source: Mapped[str] = mapped_column(String(40), nullable=False)
+    strategy_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    strategy_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    hmm_model_version: Mapped[str | None] = mapped_column(String(64))
+    approval_ready: Mapped[bool] = mapped_column(
+        default=False,
+        nullable=False,
+    )
+    config_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    dataset_references: Mapped[dict] = mapped_column(JSON, nullable=False)
+    results: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+    events: Mapped[list["BacktestEvent"]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+    )
+
+
+class BacktestEvent(Base):
+    """Append-only simulation event linked to a reproducible backtest run."""
+
+    __tablename__ = "backtest_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    backtest_run_id: Mapped[str] = mapped_column(
+        ForeignKey("backtest_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+    run: Mapped["BacktestRun"] = relationship(back_populates="events")
+
+
 class Trade(Base):
     __tablename__ = "trades"
 

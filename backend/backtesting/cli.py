@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict
-from datetime import datetime, time
+import sys
+import warnings
+from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from backend.backtesting.walk_forward import WalkForwardBacktester
+from backend.backtesting.portfolio import PortfolioWalkForwardBacktester
 from backend.core.trading_settings import load_trading_settings
 from backend.market_data.csv_provider import load_csv_ohlcv
 from backend.market_data.models import Timeframe
@@ -206,17 +208,23 @@ def _load_data(
     aligned_proxy = align(proxy_bars)
     aligned_volume = align(volume_bars) if volume_bars is not None else None
     intraday_quality = None
+    holidays = {
+        date.fromisoformat(item)
+        for item in settings.market_holidays
+    }
     if timeframe == Timeframe.MINUTE_5:
         intraday_quality = {
-            symbol: validate_nse_intraday_sessions(frame)
+            symbol: validate_nse_intraday_sessions(frame, holidays)
             for symbol, frame in aligned_symbols.items()
         }
         intraday_quality["market_proxy"] = validate_nse_intraday_sessions(
-            aligned_proxy
+            aligned_proxy,
+            holidays,
         )
         if aligned_volume is not None:
             intraday_quality["volume_proxy"] = validate_nse_intraday_sessions(
-                aligned_volume
+                aligned_volume,
+                holidays,
             )
     return (
         aligned_symbols,
@@ -308,7 +316,7 @@ def _proxy_label(
     return settings.broker.market_proxy
 
 
-def run_backtest_cli(argv: list[str] | None = None) -> int:
+def _run_legacy_candidate_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run read-only HMM walk-forward portfolio backtests."
     )
@@ -630,3 +638,18 @@ def run_backtest_cli(argv: list[str] | None = None) -> int:
 def np_mean(values) -> float:
     values = list(values)
     return sum(values) / len(values) if values else 0.0
+
+
+def run_backtest_cli(argv: list[str] | None = None) -> int:
+    from backend.backtesting.portfolio_cli import run_portfolio_backtest_cli
+
+    return run_portfolio_backtest_cli(
+        argv,
+        settings_loader=load_trading_settings,
+        backtester_factory=PortfolioWalkForwardBacktester,
+        data_loader=_load_data,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_backtest_cli())

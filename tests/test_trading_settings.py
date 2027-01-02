@@ -48,3 +48,26 @@ def test_settings_loader_uses_safe_yaml_parser(tmp_path):
 
     with pytest.raises(ValueError):
         load_trading_settings(config_path)
+
+
+def test_watchlist_keeps_bse_instruments_distinct_for_supported_sources():
+    settings = TradingSettings.model_validate(
+        {
+            "watchlist": [
+                {"symbol": "RELIANCE", "exchange": "NSE"},
+                {"symbol": "RELIANCE", "exchange": "BSE"},
+                {"symbol": "SBIN", "exchange": "BSE", "active": False},
+            ]
+        }
+    )
+
+    assert settings.active_symbols == ["RELIANCE", "RELIANCE.BO"]
+
+
+def test_backtest_capital_is_configurable_and_inr():
+    settings = TradingSettings.model_validate(
+        {"backtest": {"initial_capital": 123456, "currency": "INR"}}
+    )
+
+    assert settings.backtest.initial_capital == 123456
+    assert settings.backtest.currency == "INR"

@@ -5,6 +5,7 @@ import pandas as pd
 from backend.backtesting.costs import TradingCostCalculator
 from backend.backtesting.metrics import calculate_metrics
 from backend.backtesting.models import BacktestReport, BacktestTrade
+from backend.core.trading_settings import configured_initial_capital
 from backend.indicators.engine import IndicatorEngine
 from backend.strategies.evaluator import StrategyRuleEvaluator
 from backend.strategies.rules import SignalType
@@ -21,9 +22,11 @@ class BacktestingEngine:
 
     def __init__(
         self,
-        initial_capital: float = 5000.0,
+        initial_capital: float | None = None,
         risk_per_trade: float = 0.005,
     ):
+        if initial_capital is None:
+            initial_capital = configured_initial_capital()
         if initial_capital <= 0:
             raise ValueError("Initial capital must be positive.")
 

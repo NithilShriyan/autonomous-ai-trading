@@ -1,6 +1,8 @@
 # Non-secret defaults for the HMM regime-trading system.
 # Trading stays disabled. Leave symbols empty until they are selected and approved.
 mode: DISABLED
+watchlist: []
+market_holidays: []
 
 broker:
   provider: angelone
@@ -33,6 +35,8 @@ strategy:
   low_vol_leverage: 1.25
   allow_low_vol_leverage: false
   rebalance_threshold: 0.10
+  # The 0.10 threshold means a 10 percentage-point target change.
+  rebalance_threshold_mode: percentage_points
   uncertainty_size_mult: 0.50
 
 risk:
@@ -47,17 +51,30 @@ risk:
   weekly_dd_reduce: 0.05
   weekly_dd_halt: 0.07
   max_dd_from_peak: 0.10
+  breaker_liquidation_policy: CLOSE_ALL
 
 backtest:
   slippage_pct: 0.0005
   # Placeholder copied from the existing app default, not the owner's actual capital.
   # Confirm the account capital before Phase 3 backtests.
   initial_capital: 5000
+  currency: INR
+  initial_capital_confirmed: false
   train_window: 504
   test_window: 126
   step_size: 126
   # Set the verified current RBI 91-day T-bill yield before calculating Sharpe ratios.
   risk_free_rate: null
+  risk_free_rate_confirmed: false
+  # Default model is the completed daily close with next-session-open execution.
+  # Owner confirmation is required before calling backtests approval-ready.
+  delivery_execution_model: COMPLETED_DAILY_NEXT_OPEN
+  delivery_execution_model_confirmed: false
+  delivery_preclose_cutoff: null
+  intraday_entry_cutoff: "14:45"
+  intraday_square_off: "15:00"
+  random_benchmark_seeds: 100
+  random_benchmark_seed: 2025
 
 monitoring:
   dashboard_refresh_seconds: 5

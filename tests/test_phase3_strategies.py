@@ -1,9 +1,14 @@
 import pandas as pd
 
 from backend.core.trading_settings import TradingSettings
-from backend.market_regime.models import RegimeInfo, RegimeState
+from backend.indicators.trend import ema
+from backend.indicators.volatility import atr
+from backend.market_regime.models import RegimeInfo, RegimeState, Signal
 from backend.market_regime.regime_strategies import (
     EMARSIStrategy,
+    HighVolatilityDefensiveStrategy,
+    LowVolatilityTrendStrategy,
+    MediumVolatilityMomentumStrategy,
     SMA50TrendStrategy,
 )
 from backend.market_regime.signal_generator import StrategyOrchestrator
@@ -139,3 +144,124 @@ def test_mid_volatility_allocation_uses_trend_target_and_records_caps():
     assert signals[0].metadata["raw_target_pct"] == 0.95
     assert signals[0].metadata["capped_target_pct"] == 0.15
     assert signals[0].position_size_pct == 0.15
+
+
+def test_each_volatility_tier_selects_its_dedicated_strategy_class():
+    settings = TradingSettings.model_validate({})
+    orchestrator = StrategyOrchestrator(settings, [], [])
+
+    assert isinstance(
+        orchestrator.tier_strategies["LowVolBullStrategy"],
+        LowVolatilityTrendStrategy,
+    )
+    assert isinstance(
+        orchestrator.tier_strategies["MidVolCautiousStrategy"],
+        MediumVolatilityMomentumStrategy,
+    )
+    assert isinstance(
+        orchestrator.tier_strategies["HighVolDefensiveStrategy"],
+        HighVolatilityDefensiveStrategy,
+    )
+
+    calls = []
+
+    class TierSpy:
+        def __init__(self, tier):
+            self.tier = tier
+
+        def generate_signal(self, symbol, bars, state):
+            calls.append(self.tier)
+            return Signal(
+                symbol=symbol,
+                direction="LONG",
+                confidence=state.probability,
+                entry_price=float(bars["close"].iloc[-1]),
+                stop_loss=float(bars["close"].iloc[-1]) * 0.9,
+                take_profit=None,
+                position_size_pct=0.0,
+                leverage=1.0,
+                regime_id=state.state_id,
+                regime_name=state.label,
+                regime_probability=state.probability,
+                timestamp=state.timestamp,
+                reasoning="tier selection test",
+                strategy_name=self.tier,
+                metadata={"trend": True},
+            )
+
+    tier_names = (
+        "LowVolBullStrategy",
+        "MidVolCautiousStrategy",
+        "HighVolDefensiveStrategy",
+    )
+    infos = [
+        RegimeInfo(
+            regime_id=index,
+            regime_name=f"REGIME_{index}",
+            expected_return=0.01,
+            expected_volatility=0.01 + index * 0.01,
+            recommended_strategy_type=tier,
+            max_leverage_allowed=1.0,
+            max_position_size_pct=0.95,
+            min_confidence_to_act=0.55,
+        )
+        for index, tier in enumerate(tier_names)
+    ]
+    spies = {tier: TierSpy(tier) for tier in tier_names}
+    selected = StrategyOrchestrator(
+        settings,
+        [],
+        infos,
+        tier_strategies=spies,
+    )
+    for index, tier in enumerate(tier_names):
+        state = RegimeState(
+            label=f"REGIME_{index}",
+            state_id=index,
+            probability=0.9,
+            state_probabilities={f"REGIME_{index}": 0.9},
+            timestamp=pd.Timestamp("2026-01-01", tz="UTC").to_pydatetime(),
+            is_confirmed=True,
+            consecutive_bars=3,
+        )
+        signals = selected.generate_signals(
+            ["SBIN-EQ"],
+            {"SBIN-EQ": make_bars()},
+            state,
+        )
+        assert signals[0].strategy_name == tier
+    assert calls == list(tier_names)
+
+
+def test_regime_strategy_stops_follow_the_configured_atr_rules():
+    bars = make_bars()
+    state = regime_state()
+    close = bars["close"].astype(float)
+    atr_value = float(atr(bars, 14).iloc[-1])
+    ema50 = float(ema(close, 50).iloc[-1])
+
+    low_signal = LowVolatilityTrendStrategy().generate_signal(
+        "SBIN-EQ",
+        bars,
+        state,
+    )
+    mid_signal = MediumVolatilityMomentumStrategy().generate_signal(
+        "SBIN-EQ",
+        bars,
+        state,
+    )
+    high_signal = HighVolatilityDefensiveStrategy().generate_signal(
+        "SBIN-EQ",
+        bars,
+        state,
+    )
+
+    assert low_signal is not None
+    assert mid_signal is not None
+    assert high_signal is not None
+    assert low_signal.stop_loss == max(
+        low_signal.entry_price - 3 * atr_value,
+        ema50 - 0.5 * atr_value,
+    )
+    assert mid_signal.stop_loss == ema50 - 0.5 * atr_value
+    assert high_signal.stop_loss == ema50 - atr_value

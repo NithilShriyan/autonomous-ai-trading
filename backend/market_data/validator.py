@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -18,7 +18,10 @@ class MarketDataValidationError(ValueError):
     """Raised when market data is invalid."""
 
 
-def validate_nse_intraday_sessions(data: pd.DataFrame) -> dict:
+def validate_nse_intraday_sessions(
+    data: pd.DataFrame,
+    holidays: set[date] | frozenset[date] = frozenset(),
+) -> dict:
     """Reject out-of-session 5-minute bars and report observed session gaps."""
     validated = validate_ohlcv(data)
     local = validated["timestamp"].dt.tz_convert(ZoneInfo("Asia/Kolkata"))
@@ -27,6 +30,7 @@ def validate_nse_intraday_sessions(data: pd.DataFrame) -> dict:
     session_close = 15 * 60 + 25
     if (
         local.dt.dayofweek.ge(5).any()
+        or local.dt.date.isin(holidays).any()
         or minute_of_day.lt(session_open).any()
         or minute_of_day.gt(session_close).any()
         or ((minute_of_day - session_open) % 5 != 0).any()

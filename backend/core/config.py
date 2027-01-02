@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from backend.core.trading_settings import configured_initial_capital
+
 
 class Settings(BaseSettings):
     app_name: str = "Autonomous AI Trading Platform"
@@ -34,13 +36,13 @@ class Settings(BaseSettings):
     angelone_mac_address: str | None = None
     app_frontend_url: str = "http://localhost:5173"
     max_live_order_value: float = Field(
-        default=5000,
+        default_factory=configured_initial_capital,
         gt=0,
         allow_inf_nan=False,
     )
 
     initial_capital: float = Field(
-        default=5000,
+        default_factory=configured_initial_capital,
         gt=0,
         allow_inf_nan=False,
     )

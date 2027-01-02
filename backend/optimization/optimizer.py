@@ -4,6 +4,7 @@ import optuna
 import pandas as pd
 
 from backend.backtesting.engine import BacktestingEngine
+from backend.core.trading_settings import configured_initial_capital
 from backend.optimization.scoring import evaluate_strategy
 from backend.strategies.schema import StrategyDefinition
 
@@ -13,9 +14,11 @@ class StrategyOptimizer:
 
     def __init__(
         self,
-        initial_capital: float = 5000.0,
+        initial_capital: float | None = None,
         seed: int = 42,
     ):
+        if initial_capital is None:
+            initial_capital = configured_initial_capital()
         if initial_capital <= 0:
             raise ValueError("Initial capital must be positive.")
 

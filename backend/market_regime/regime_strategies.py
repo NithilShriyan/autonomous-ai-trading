@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
@@ -159,5 +161,117 @@ class EMARSIStrategy(BaseStrategy):
                 "rsi14": rsi_now,
                 "atr14": atr_value,
                 "trend": fast_now > slow_now,
+            },
+        )
+
+
+class LowVolatilityTrendStrategy(SMA50TrendStrategy):
+    """Favor a persistent rising trend when the HMM identifies low volatility."""
+
+    name = "LowVolatilityTrendStrategy"
+
+    def generate_signal(
+        self,
+        symbol: str,
+        bars: pd.DataFrame,
+        regime_state: RegimeState,
+    ) -> Signal | None:
+        if len(bars) < 50:
+            return None
+        signal = super().generate_signal(symbol, bars, regime_state)
+        if signal is None:
+            return None
+        close = bars["close"].astype(float)
+        atr_value = float(atr(bars, 14).iloc[-1])
+        ema50 = float(ema(close, 50).iloc[-1])
+        stop_loss = max(
+            signal.entry_price - 3 * atr_value,
+            ema50 - 0.5 * atr_value,
+        )
+        if stop_loss >= signal.entry_price:
+            stop_loss = signal.entry_price - 2 * atr_value
+        return replace(signal, stop_loss=float(stop_loss))
+
+
+class MediumVolatilityMomentumStrategy(EMARSIStrategy):
+    """Use confirmed momentum only in a moderate-volatility regime."""
+
+    name = "MediumVolatilityMomentumStrategy"
+
+    def generate_signal(
+        self,
+        symbol: str,
+        bars: pd.DataFrame,
+        regime_state: RegimeState,
+    ) -> Signal | None:
+        if len(bars) < 50:
+            return None
+        signal = super().generate_signal(symbol, bars, regime_state)
+        if signal is None:
+            return None
+        ema50 = float(ema(bars["close"].astype(float), 50).iloc[-1])
+        atr_value = float(atr(bars, 14).iloc[-1])
+        stop_loss = ema50 - 0.5 * atr_value
+        if stop_loss >= signal.entry_price:
+            stop_loss = signal.entry_price - 2 * atr_value
+        return replace(signal, stop_loss=float(stop_loss))
+
+
+class HighVolatilityDefensiveStrategy(BaseStrategy):
+    """Require a strong trend and use a tighter ATR-based defensive stop."""
+
+    name = "HighVolatilityDefensiveStrategy"
+
+    def generate_signal(
+        self,
+        symbol: str,
+        bars: pd.DataFrame,
+        regime_state: RegimeState,
+    ) -> Signal | None:
+        if len(bars) < 51:
+            return None
+        close = bars["close"].astype(float)
+        latest = float(close.iloc[-1])
+        ema50 = float(ema(close, 50).iloc[-1])
+        rsi_value = float(rsi(close, 14).iloc[-1])
+        atr_value = float(atr(bars, 14).iloc[-1])
+        if not np.isfinite([latest, ema50, rsi_value, atr_value]).all():
+            return None
+        if atr_value <= 0:
+            return None
+        direction = (
+            "LONG"
+            if latest > ema50 and rsi_value >= 60
+            else "FLAT"
+        )
+        stop_loss = ema50 - atr_value
+        if stop_loss >= latest:
+            stop_loss = latest - 2 * atr_value
+        timestamp = pd.Timestamp(bars["timestamp"].iloc[-1]).to_pydatetime()
+        return Signal(
+            symbol=symbol,
+            direction=direction,
+            confidence=regime_state.probability,
+            entry_price=latest,
+            stop_loss=float(stop_loss),
+            take_profit=None,
+            position_size_pct=0.0,
+            leverage=1.0,
+            regime_id=regime_state.state_id,
+            regime_name=regime_state.label,
+            regime_probability=regime_state.probability,
+            timestamp=timestamp,
+            reasoning=(
+                "Strong trend required in high volatility"
+                if direction == "LONG"
+                else "Defensive filter rejected the high-volatility setup"
+            ),
+            strategy_name=self.name,
+            metadata={
+                "ema50": ema50,
+                "rsi14": rsi_value,
+                "atr14": atr_value,
+                "trend": latest > ema50,
+                "defensive": True,
             },
         )

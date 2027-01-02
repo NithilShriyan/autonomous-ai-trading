@@ -1,170 +1,134 @@
 import json
 
-from backend.backtesting.cli import run_backtest_cli
+import pandas as pd
+
+from backend.backtesting.portfolio import PortfolioBacktestResult
+from backend.backtesting.portfolio_cli import run_portfolio_backtest_cli
 from backend.core.trading_settings import TradingSettings
-from backend.backtesting.walk_forward import (
-    WalkForwardBacktester,
-    WalkForwardResult,
-)
+from backend.market_data.models import Timeframe
 
 
-def test_synthetic_backtest_cli_writes_portfolio_reports(tmp_path, monkeypatch):
-    settings = TradingSettings.model_validate(
+def _bars():
+    return pd.DataFrame(
         {
-            "hmm": {"n_candidates": 3, "n_init": 1, "max_iter": 50},
+            "timestamp": pd.to_datetime(["2025-01-02T03:45:00Z"]),
+            "open": [100.0],
+            "high": [101.0],
+            "low": [99.0],
+            "close": [100.0],
+            "volume": [1000.0],
         }
     )
-    monkeypatch.setattr(
-        "backend.backtesting.cli.load_trading_settings",
-        lambda: settings,
-    )
-    exit_code = run_backtest_cli(
-        [
-            "--symbols",
-            "SBIN-EQ",
-            "--start",
-            "2016-01-01",
-            "--end",
-            "2022-01-01",
-            "--product",
-            "delivery",
-            "--data-source",
-            "synthetic",
-            "--output-dir",
-            str(tmp_path),
-        ]
-    )
-
-    assert exit_code == 0
-    assert (tmp_path / "walk_forward_report.json").is_file()
-    assert (tmp_path / "SBIN-EQ_SMA50_equity_curve.csv").is_file()
-    assert (tmp_path / "SBIN-EQ_EMA_RSI_trade_log.csv").is_file()
-    assert (tmp_path / "SBIN-EQ_SMA50_regime_history.csv").is_file()
-    assert (tmp_path / "SBIN-EQ_SMA50_exposure_history.csv").is_file()
-    assert (tmp_path / "SBIN-EQ_SMA50_stress_report.json").is_file()
-    report = json.loads(
-        (tmp_path / "walk_forward_report.json").read_text(encoding="utf-8")
-    )
-    assert report["comparison"]["automatically_selected"] is None
-    assert report["live_execution"] is False
-    assert (tmp_path / "portfolio_SMA50_equity_curve.csv").is_file()
-    assert (tmp_path / "portfolio_SMA50_benchmark_comparison.csv").is_file()
 
 
-def test_multi_symbol_cli_aggregates_segregated_risk_subaccounts(
-    tmp_path,
-    monkeypatch,
-):
+def _result():
+    return PortfolioBacktestResult(
+        product="DELIVERY",
+        initial_capital=50000,
+        final_equity=50000,
+        equity_curve=[50000],
+        equity_timestamps=["2025-01-02T03:45:00+00:00"],
+        trades=[],
+        rebalance_events=[],
+        risk_events=[],
+        regime_history=[],
+        allocation_history=[],
+        metrics={"total_return": 0.0, "number_of_trades": 0},
+        benchmark_comparison={"seed_count": 2},
+        model_metadata={"model_version": "fixture-model"},
+        approval_ready=False,
+        readiness_blockers=["STARTING_CAPITAL_NOT_CONFIRMED"],
+    )
+
+
+def test_portfolio_cli_writes_non_live_shared_portfolio_reports(tmp_path):
     settings = TradingSettings.model_validate(
         {
-            "risk": {
-                "max_concurrent": 3,
-                "max_daily_trades": 12,
-                "max_single_position": 0.15,
-                "max_risk_per_trade": 0.01,
+            "watchlist": [
+                {"symbol": "AAA", "exchange": "NSE", "active": True},
+                {"symbol": "BBB", "exchange": "NSE", "active": True},
+            ],
+            "backtest": {
+                "initial_capital": 50000,
+                "random_benchmark_seeds": 2,
             },
-            "backtest": {"initial_capital": 5000},
         }
     )
-    monkeypatch.setattr(
-        "backend.backtesting.cli.load_trading_settings",
-        lambda: settings,
-    )
-    observed_settings = []
+    loaded = {}
+
+    def data_loader(**kwargs):
+        loaded.update(kwargs)
+        frame = _bars()
+        return (
+            {"AAA": frame, "BBB": frame},
+            frame,
+            None,
+            False,
+            None,
+        )
 
     class FixedBacktester:
         def __init__(self, configured):
-            self.settings = configured
-            observed_settings.append(configured)
+            assert configured is settings
 
-        def run(self, bars, *, symbol, strategy_name, **kwargs):
-            return WalkForwardResult(
-                strategy_name=strategy_name,
-                product="DELIVERY",
-                data_source="SYNTHETIC",
-                data_verified=False,
-                initial_capital=2500,
-                final_equity=2525,
-                equity_curve=[2500, 2525],
-                trades=[],
-                metrics={
-                    "total_return": 0.01,
-                    "cagr": 0.01,
-                    "max_drawdown": 0.0,
-                    "sharpe_ratio_annualized": 1.0,
-                },
-                benchmark_comparison={
-                    "buy_and_hold": 0.01,
-                    "random_entry_mean": 0.0,
-                },
-                equity_timestamps=[
-                    "2021-01-01T00:00:00+00:00",
-                    "2021-01-02T00:00:00+00:00",
-                ],
-                regime_history=[
-                    {"timestamp": "2021-01-01", "regime": "BULL"},
-                    {"timestamp": "2021-01-02", "regime": "BULL"},
-                ],
-                exposure_history=[
-                    {
-                        "timestamp": "2021-01-01T00:00:00+00:00",
-                        "symbol": symbol,
-                        "actual_exposure_pct": 0.15,
-                        "raw_target_pct": 0.95,
-                        "capped_target_pct": 0.15,
-                    },
-                    {
-                        "timestamp": "2021-01-02T00:00:00+00:00",
-                        "symbol": symbol,
-                        "actual_exposure_pct": 0.15,
-                        "raw_target_pct": 0.95,
-                        "capped_target_pct": 0.15,
-                    },
-                ],
-                stress_report={"observed_risk_halts": []},
-            )
+        def run(self, bars_by_symbol, **kwargs):
+            assert set(bars_by_symbol) == {"AAA", "BBB"}
+            assert kwargs["product"] == "DELIVERY"
+            return _result()
 
-        def _stress_report(self, initial, equity, trades, halts, regimes, exposure):
-            return {"observed_risk_halts": halts}
-
-        @staticmethod
-        def _metrics(*args):
-            return WalkForwardBacktester._metrics(*args)
-
-    monkeypatch.setattr(
-        "backend.backtesting.cli.WalkForwardBacktester",
-        FixedBacktester,
-    )
-    run_backtest_cli(
+    exit_code = run_portfolio_backtest_cli(
         [
-            "--symbols",
-            "SBIN-EQ",
-            "TCS-EQ",
             "--start",
-            "2020-01-01",
+            "2025-01-02",
             "--end",
-            "2021-01-01",
+            "2025-01-02",
             "--data-source",
             "synthetic",
             "--output-dir",
             str(tmp_path),
-        ]
+        ],
+        settings_loader=lambda: settings,
+        backtester_factory=FixedBacktester,
+        persistence_fn=lambda *args, **kwargs: "test-backtest-id",
+        data_loader=data_loader,
     )
 
-    assert observed_settings
-    assert all(
-        configured.backtest.initial_capital == 2500
-        and configured.risk.max_single_position == 0.15
-        and configured.risk.max_risk_per_trade == 0.01
-        and configured.risk.max_daily_trades == 6
-        for configured in observed_settings
-    )
+    assert exit_code == 0
+    assert loaded["symbols"] == ["AAA", "BBB"]
+    assert loaded["timeframe"] == Timeframe.DAY_1
+    for filename in (
+        "walk_forward_report.json",
+        "equity_curve.csv",
+        "trade_log.csv",
+        "rebalance_events.csv",
+        "circuit_breaker_events.csv",
+        "regime_history.csv",
+        "allocation_history.csv",
+        "benchmark_comparison.csv",
+    ):
+        assert (tmp_path / filename).is_file()
     report = json.loads(
         (tmp_path / "walk_forward_report.json").read_text(encoding="utf-8")
     )
-    portfolio = report["strategy_portfolios"]["SMA50"]
-    assert portfolio["final_equity"] == 5050
-    assert portfolio["risk_realization"]["max_actual_exposure_pct"] == 0.15
-    assert abs(
-        portfolio["risk_realization"]["max_single_name_exposure_pct"] - 0.075
-    ) < 1e-9
+    assert report["backtest_id"] == "test-backtest-id"
+    assert report["data_provenance"]["symbols"] == ["AAA", "BBB"]
+    assert report["live_execution"] is False
+    assert report["approval_ready"] is False
+    assert report["readiness_blockers"] == [
+        "STARTING_CAPITAL_NOT_CONFIRMED"
+    ]
+
+
+def test_portfolio_cli_rejects_empty_watchlist(tmp_path):
+    settings = TradingSettings.model_validate({})
+
+    try:
+        run_portfolio_backtest_cli(
+            ["--output-dir", str(tmp_path)],
+            settings_loader=lambda: settings,
+            persistence_fn=lambda *args, **kwargs: "unused",
+        )
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("Expected the CLI to reject an empty watchlist")

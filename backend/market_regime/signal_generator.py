@@ -6,7 +6,12 @@ from dataclasses import replace
 
 from backend.core.trading_settings import TradingSettings
 from backend.market_regime.models import RegimeInfo, RegimeState, Signal
-from backend.market_regime.regime_strategies import BaseStrategy
+from backend.market_regime.regime_strategies import (
+    BaseStrategy,
+    HighVolatilityDefensiveStrategy,
+    LowVolatilityTrendStrategy,
+    MediumVolatilityMomentumStrategy,
+)
 
 
 def state_by_name(
@@ -21,9 +26,18 @@ class StrategyOrchestrator:
         settings: TradingSettings,
         strategies: list[BaseStrategy],
         regime_infos: list[RegimeInfo],
+        *,
+        select_by_regime: bool = True,
+        tier_strategies: dict[str, BaseStrategy] | None = None,
     ):
         self.settings = settings
         self.strategies = strategies
+        self.select_by_regime = select_by_regime
+        self.tier_strategies = tier_strategies or {
+            "LowVolBullStrategy": LowVolatilityTrendStrategy(),
+            "MidVolCautiousStrategy": MediumVolatilityMomentumStrategy(),
+            "HighVolDefensiveStrategy": HighVolatilityDefensiveStrategy(),
+        }
         self.regime_infos = list(regime_infos)
         self._infos = state_by_name(self.regime_infos)
 
@@ -60,9 +74,19 @@ class StrategyOrchestrator:
             or regime_state.probability < self.settings.hmm.min_confidence
         )
         output: list[Signal] = []
+        selected_strategy = (
+            self.tier_strategies.get(info.recommended_strategy_type)
+            if self.select_by_regime
+            else None
+        )
+        selected_strategies = (
+            [selected_strategy]
+            if selected_strategy is not None
+            else self.strategies
+        )
         for symbol in symbols:
             bars = bars_by_symbol[symbol]
-            for strategy in self.strategies:
+            for strategy in selected_strategies:
                 signal = strategy.generate_signal(symbol, bars, regime_state)
                 if signal is None:
                     continue
@@ -83,6 +107,12 @@ class StrategyOrchestrator:
                 )
                 metadata = dict(signal.metadata)
                 metadata["raw_target_pct"] = raw_target
+                metadata["selected_strategy_tier"] = (
+                    info.recommended_strategy_type
+                )
+                metadata["regime_probabilities"] = dict(
+                    regime_state.state_probabilities
+                )
                 if uncertain:
                     size *= self.settings.strategy.uncertainty_size_mult
                     leverage = 1.0

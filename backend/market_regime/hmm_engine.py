@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import os
 import tempfile
 from collections import deque
@@ -374,9 +375,20 @@ class HMMRegimeEngine:
             probabilities,
             returns,
         )
+        model_digest = hashlib.sha256()
+        model_digest.update(selected_product.encode("ascii"))
+        model_digest.update(selected_timeframe.encode("ascii"))
+        for parameters in (
+            best_model.startprob_,
+            best_model.transmat_,
+            best_model.means_,
+            best_model.covars_,
+        ):
+            model_digest.update(np.ascontiguousarray(parameters).tobytes())
         self.training_metadata = {
             "product": selected_product,
             "timeframe": selected_timeframe,
+            "model_version": model_digest.hexdigest(),
             "trained_at": self.trained_at.isoformat(),
             "state_count": int(best_model.n_components),
             "feature_columns": list(FEATURE_COLUMNS),

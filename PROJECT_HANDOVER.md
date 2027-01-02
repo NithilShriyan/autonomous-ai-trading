@@ -2,8 +2,10 @@
 
 ## Current phase
 
-**HMM build prompt Phase 3** is implemented, validated, and pushed to GitHub `main`
-in commit `85fb547`. Phase 2 is on `main` in commit `e842e3e`.
+**HMM build prompt Phase 3 audit remediation** is in progress in this worktree.
+The earlier Phase 3 completion claim tied to `85fb547` was not supported by the
+implementation audit and is superseded below. No remediation commit exists yet.
+Phase 2 is on `main` in commit `e842e3e`.
 Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
 `main` (`0d422db`, followed by handover commit `8db401b`).
 Do not start Phase 4 in the same change.
@@ -117,30 +119,36 @@ Do not start Phase 4 in the same change.
 - No live account, order, worker, cloud, Docker image, or frontend build was exercised
   for this HMM-only phase.
 
-## Phase 3 outcomes
+## Phase 3 audit remediation
 
-- The initial Phase 3 implementation added independent SMA50 and EMA/RSI strategies,
-  HMM-ranked allocations, a CLI, and basic providers. The audit found its backtest
-  execution, portfolio risk, data-source wiring, and reports incomplete; the earlier
-  "implemented" status must not be interpreted as an end-to-end trading approval.
-- Audit remediation now adds a segregated-subaccount portfolio simulation, next-bar
-  execution records, risk sizing and drawdown breakers, Angel One read-only historical
-  candle retrieval, per-symbol source alignment, session-aware intraday features, richer
-  metrics, benchmarks, and stress reports.
-- Strategy comparison is descriptive: the CLI no longer selects a winner from the same
-  walk-forward results used to evaluate it. An independent holdout and owner approval are
-  required before any strategy selection.
-- Synthetic, Yahoo, and CSV results remain unverified research. Angel One history is
-  implemented as read-only API access, but has not been authenticated or validated
-  against the owner's account. No live orders are placed or enabled.
+- The earlier Phase 3 runner used independent symbol subaccounts. This remediation
+  replaces the public CLI path with one synchronized shared-capital portfolio runner.
+- The worktree now includes IST intraday cutoff/square-off rules, configured NSE
+  holidays, allocation rebalancing, portfolio daily/weekly/peak breakers, HMM-tier
+  strategy classes, explicit unconfirmed settings, a seeded constrained outcome
+  benchmark, and persisted run/event records with dataset snapshots.
+- The previous stale reference `85fb547` is not a completion reference. The actual
+  remediation commit will be recorded here only after final validation and commit.
+- Phase 3 is **not yet declared complete**. Full benchmark price-path replay and
+  intratrade breaker/liquidation parity remain limited; validate the test results and
+  acceptance status below before promoting the phase.
+- Live orders remain disabled. Angel One data access is read-only; no account has been
+  authenticated for this remediation.
 
-## Phase 3 validation gate
+## Phase 3 audit remediation validation
 
-- Initial Phase 3 baseline: focused tests **8 passed**, full Python suite **198 passed**.
-- Audit-remediation validation: full Python suite **209 passed**; `compileall` and
-  `git diff --check` passed. The run emitted upstream Starlette/httpx and
-  hmmlearn/NumPy deprecation warnings. These checks do not verify a signed-in Angel One
-  account, broker-sourced data, or live execution.
+The current worktree validation is:
+
+- Full Python test suite: **228 passed**, with 1,644 upstream/deprecation and expected
+  unconfirmed-configuration warnings.
+- `compileall` for `backend`, `tests`, and `migrations`: **passed**.
+- Fresh disposable SQLite Alembic upgrade and `alembic check`: **passed**; no
+  ungenerated schema operations were detected.
+- `git diff --check`: **passed**.
+- No live account, broker orders, frontend build, or Docker image build was exercised.
+- These results validate the current uncommitted worktree, not a commit. Phase 3 remains
+  incomplete because the randomized benchmark still does not replay intratrade price
+  paths, mark-to-market breaker triggers, or exact close-all liquidation prices.
 
 ## Next phase
 

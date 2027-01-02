@@ -91,10 +91,11 @@ def validate_live_configuration(
     if not settings.angelone_order_tag_schema_confirmed:
         raise AngelOneError("ANGELONE_ORDER_TAG_SCHEMA_NOT_CONFIRMED")
     if (
-        settings.max_open_positions != 1
+        settings.max_open_positions < 1
+        or settings.max_open_positions > 5
         or settings.leverage_enabled
         or settings.short_selling_enabled
-        or settings.max_exposure_percent > 100
+        or settings.max_exposure_percent > 80
     ):
         raise AngelOneError("ANGELONE_RISK_CONFIGURATION_UNSAFE")
     if runner.estimated_round_trip_cost <= 0:
@@ -653,9 +654,27 @@ class AngelOneLiveEngine:
         cash = self.broker.available_cash()
         capital = Decimal(str(self.settings.initial_capital))
         account_equity = min(capital, cash)
+        broker_positions = self.broker.get_positions()
+        if not isinstance(broker_positions, list):
+            self.halt("ANGELONE_POSITIONS_RESPONSE_INVALID")
+            return
+        open_positions = 0
+        current_exposure = Decimal("0")
+        for row in broker_positions:
+            if not isinstance(row, dict):
+                self.halt("ANGELONE_POSITIONS_RESPONSE_INVALID")
+                return
+            try:
+                quantity = int(str(row.get("netqty", "0")))
+                price = Decimal(str(row.get("ltp") or row.get("averageprice") or "0"))
+            except (TypeError, ValueError, ArithmeticError):
+                self.halt("ANGELONE_POSITIONS_RESPONSE_INVALID")
+                return
+            if quantity:
+                open_positions += 1
+                current_exposure += abs(Decimal(quantity) * price)
         risk_settings = configured_risk_settings(self.settings).model_copy(
             update={
-                "max_open_positions": 1,
                 "max_trade_value": min(
                     capital,
                     Decimal(str(self.settings.max_live_order_value)),
@@ -679,6 +698,8 @@ class AngelOneLiveEngine:
                     - Decimal(self.state["estimated_costs"])
                 ),
                 open_positions=0,
+                current_positions=open_positions,
+                current_exposure=current_exposure,
                 sector=sector,
             )
         )

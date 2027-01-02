@@ -127,6 +127,7 @@ class CircuitBreaker:
         self.daily_start = initial_equity
         self.weekly_start = initial_equity
         self.peak_equity = initial_equity
+        self.current_equity = initial_equity
         self.status = "NORMAL"
         self.history: list[dict[str, object]] = []
         self.lock_path = Path(lock_path or settings.halt_lock_path)
@@ -141,6 +142,7 @@ class CircuitBreaker:
         positions: Mapping[str, object] | None = None,
         regime: str | None = None,
     ) -> list[str]:
+        self.current_equity = equity
         moment = timestamp or datetime.now().astimezone()
         today = moment.date()
         iso_year, iso_week, _ = moment.isocalendar()
@@ -222,8 +224,8 @@ class CircuitBreaker:
 
     def update(self, pnl: Decimal) -> list[str]:
         """Update the active equity baselines using realized P&L."""
-        equity = self.peak_equity + pnl
-        self.peak_equity = max(self.peak_equity, equity)
+        equity = self.current_equity + pnl
+        self.current_equity = equity
         return self.check(equity)
 
     def reset_daily(self, equity: Decimal | None = None) -> None:

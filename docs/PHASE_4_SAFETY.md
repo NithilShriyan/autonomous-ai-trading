@@ -52,3 +52,5 @@ Caps and allocation targets must remain separately visible in monitoring.
   submission remains disabled and broker behavior is not account-verified.
 - Sector, correlation, quote-spread, and portfolio-state inputs must be
   supplied by later broker/main-loop integration.
+- Daily/weekly/peak baselines, lock reset, and close-all execution require the
+  live portfolio/circuit-breaker loop before they can be considered broker-live.

@@ -166,10 +166,23 @@ live order submission remain out of scope until later phases.
 ## Phase 4 validation
 
 - Focused safety, startup, and live-safety tests: **55 passed**.
-- Full Python test suite: **239 passed**, with upstream/deprecation warnings.
+- Post-audit safety and live-safety tests: **67 passed**.
+- Full Python test suite: **243 passed**, with upstream/deprecation warnings.
 - `compileall` for `backend`, `tests`, and `migrations`: **passed**.
 - `git diff --check`: **passed**.
 - Live account access and live order submission were not exercised.
+
+Post-push audit corrections:
+
+- Removed the legacy 2% stop/reject rule that conflicted with the Phase 4 2% reduce /
+  3% halt thresholds.
+- Added repeated-P&L circuit-breaker equity tracking.
+- Increased safe application defaults to the documented 80% exposure and 5-position
+  limits.
+- Live startup now accepts the documented 5-position / 80% caps instead of forcing
+  a one-position 100% configuration.
+- Live entry validation reads broker position count and current exposure instead of
+  reporting zero open positions.
 
 ## Next phase
 

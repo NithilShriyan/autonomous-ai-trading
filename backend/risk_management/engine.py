@@ -181,8 +181,6 @@ class RiskManagementEngine:
             / max(peak_equity, Decimal("1")),
         ) * Decimal("100")
 
-        if daily_loss_pct >= self.settings.max_daily_loss_pct:
-            return reject("DAILY_LOSS_LIMIT_REACHED")
         if daily_loss_pct > self.settings.daily_halt_pct:
             return reject("DAILY_LOSS_LIMIT_REACHED")
         if weekly_loss_pct > self.settings.weekly_halt_pct:
@@ -224,17 +222,6 @@ class RiskManagementEngine:
             * self.settings.risk_per_trade_pct
             / Decimal("100")
         ) * size_multiplier
-
-        legacy_daily_limit = (
-            request.account_equity
-            * self.settings.max_daily_loss_pct
-            / Decimal("100")
-        )
-        remaining_daily_budget = max(
-            Decimal("0"),
-            legacy_daily_limit - daily_loss,
-        )
-        risk_budget = min(risk_budget, remaining_daily_budget)
 
         risk_quantity = int(
             (risk_budget / risk_per_share).to_integral_value(

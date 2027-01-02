@@ -45,11 +45,42 @@ def test_rejects_invalid_stop():
 
 def test_rejects_daily_loss_limit():
     result = RiskManagementEngine().evaluate(
-        make_request(daily_realized_pnl=Decimal("-100"))
+        make_request(daily_realized_pnl=Decimal("-151"))
     )
 
     assert not result.approved
     assert result.reason == "DAILY_LOSS_LIMIT_REACHED"
+
+
+def test_daily_loss_above_reduce_threshold_half_sizes_but_not_halt():
+    result = RiskManagementEngine().evaluate(
+        make_request(daily_realized_pnl=Decimal("-101"))
+    )
+
+    assert result.approved
+    assert result.status == "modified_signal"
+    assert result.modifications["daily_loss_size_multiplier"] == "0.5"
+
+
+def test_weekly_loss_above_halt_threshold_rejects():
+    result = RiskManagementEngine().evaluate(
+        make_request(weekly_realized_pnl=Decimal("-351"))
+    )
+
+    assert not result.approved
+    assert result.reason == "WEEKLY_LOSS_LIMIT_REACHED"
+
+
+def test_three_open_positions_force_modification():
+    engine = RiskManagementEngine(
+        RiskSettings(max_open_positions=5)
+    )
+    result = engine.evaluate(
+        make_request(open_positions=3, current_positions=3)
+    )
+
+    assert result.approved
+    assert result.modifications["open_position_leverage"] == "1.0x"
 
 
 def test_rejects_max_positions():
@@ -277,3 +308,16 @@ def test_peak_lock_requires_explicit_owner_confirmation(tmp_path):
 
     assert breaker.clear_peak_lock("CONFIRM_CLEAR_PEAK_LOCK")
     assert not lock.exists()
+
+
+def test_circuit_breaker_update_tracks_current_equity(tmp_path):
+    breaker = CircuitBreaker(
+        RiskSettings(halt_lock_path=str(tmp_path / "trading_halted.lock")),
+        initial_equity=Decimal("10000"),
+    )
+
+    breaker.update(Decimal("-500"))
+    assert breaker.current_equity == Decimal("9500")
+
+    breaker.update(Decimal("100"))
+    assert breaker.current_equity == Decimal("9600")

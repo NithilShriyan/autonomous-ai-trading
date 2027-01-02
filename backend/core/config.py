@@ -62,13 +62,13 @@ class Settings(BaseSettings):
     )
 
     max_exposure_percent: float = Field(
-        default=100.0,
+        default=80.0,
         gt=0,
         le=100,
         allow_inf_nan=False,
     )
 
-    max_open_positions: int = Field(default=1, ge=1)
+    max_open_positions: int = Field(default=5, ge=1)
 
     leverage_enabled: bool = False
     short_selling_enabled: bool = False

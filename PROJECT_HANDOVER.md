@@ -4,7 +4,8 @@
 
 **HMM build prompt Phase 3 audit remediation** is in progress in this worktree.
 The earlier Phase 3 completion claim tied to `85fb547` was not supported by the
-implementation audit and is superseded below. No remediation commit exists yet.
+implementation audit and is superseded below. The in-progress remediation is
+committed as `6bd9f2f`; it has not been pushed to `main`.
 Phase 2 is on `main` in commit `e842e3e`.
 Phase 1 is on `main` in commit `3a39719`. Phase 0 is complete on
 `main` (`0d422db`, followed by handover commit `8db401b`).
@@ -127,8 +128,8 @@ Do not start Phase 4 in the same change.
   holidays, allocation rebalancing, portfolio daily/weekly/peak breakers, HMM-tier
   strategy classes, explicit unconfirmed settings, a seeded constrained outcome
   benchmark, and persisted run/event records with dataset snapshots.
-- The previous stale reference `85fb547` is not a completion reference. The actual
-  remediation commit will be recorded here only after final validation and commit.
+- The previous stale reference `85fb547` is not a completion reference. The
+  in-progress remediation commit is `6bd9f2f`; this does not mark Phase 3 complete.
 - Phase 3 is **not yet declared complete**. Full benchmark price-path replay and
   intratrade breaker/liquidation parity remain limited; validate the test results and
   acceptance status below before promoting the phase.
@@ -146,7 +147,7 @@ The current worktree validation is:
   ungenerated schema operations were detected.
 - `git diff --check`: **passed**.
 - No live account, broker orders, frontend build, or Docker image build was exercised.
-- These results validate the current uncommitted worktree, not a commit. Phase 3 remains
+- These results validate the implementation in commit `6bd9f2f`. Phase 3 remains
   incomplete because the randomized benchmark still does not replay intratrade price
   paths, mark-to-market breaker triggers, or exact close-all liquidation prices.
 

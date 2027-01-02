@@ -663,6 +663,7 @@ class AngelOneLiveEngine:
             }
         )
         risk_engine = RiskManagementEngine(risk_settings)
+        sector = risk_settings.sector_map.get(symbol)
         risk = risk_engine.evaluate(
             TradeRequest(
                 order_id=uuid.uuid4().hex,
@@ -671,12 +672,14 @@ class AngelOneLiveEngine:
                 entry_price=limit_price,
                 stop_loss=stop_price,
                 available_cash=cash,
+                buying_power=cash,
                 account_equity=account_equity,
                 daily_realized_pnl=(
                     Decimal(self.state["gross_pnl"])
                     - Decimal(self.state["estimated_costs"])
                 ),
                 open_positions=0,
+                sector=sector,
             )
         )
         quantity = risk.quantity

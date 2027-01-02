@@ -52,6 +52,16 @@ risk:
   weekly_dd_halt: 0.07
   max_dd_from_peak: 0.10
   breaker_liquidation_policy: CLOSE_ALL
+  max_sector_exposure: 0.30
+  max_orders_per_day: 20
+  min_position_inr: 100
+  max_bid_ask_spread_pct: 0.005
+  duplicate_order_seconds: 60
+  correlation_reduce: 0.70
+  correlation_reject: 0.85
+  correlation_window_days: 60
+  sector_map: {}
+  halt_lock_path: trading_halted.lock
 
 backtest:
   slippage_pct: 0.0005

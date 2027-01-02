@@ -151,8 +151,27 @@ The current worktree validation is:
   incomplete because the randomized benchmark still does not replay intratrade price
   paths, mark-to-market breaker triggers, or exact close-all liquidation prices.
 
+## Phase 4 safety layer
+
+Phase 4 implementation extends the independent `RiskManagementEngine` with the
+documented portfolio caps, daily/weekly/peak drawdown controls, spread and duplicate
+checks, correlation reductions, overnight gap sizing, sector limits, and tighten-only
+stops. `CircuitBreaker` now records trigger history and writes a peak-loss lock that
+requires explicit owner confirmation to clear.
+
+Live mode remains `DISABLED`. Broker account/fill integration, quote feeds, and
+live order submission remain out of scope until later phases.
+
+## Phase 4 validation
+
+- Focused safety, startup, and live-safety tests: **55 passed**.
+- Full Python test suite: **239 passed**, with upstream/deprecation warnings.
+- `compileall` for `backend`, `tests`, and `migrations`: **passed**.
+- `git diff --check`: **passed**.
+- Live account access and live order submission were not exercised.
+
 ## Next phase
 
-Phase 4 is the independent Safety layer from section 6 of
-`docs/HMM_BUILD_PROMPT.md`. Live order submission and live account validation remain
-out of scope until the later broker and main-loop phases.
+Phase 5 is the Angel One broker integration from section 7 of
+`docs/HMM_BUILD_PROMPT.md`. It requires fake-broker and recorded-response testing
+before any live account validation.

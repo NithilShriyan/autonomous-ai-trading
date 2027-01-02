@@ -130,6 +130,16 @@ class RiskSettings(BaseModel):
     breaker_liquidation_policy: Literal["CLOSE_ALL", "KEEP_POSITIONS"] = (
         "CLOSE_ALL"
     )
+    max_sector_exposure: float = Field(default=0.30, gt=0, le=1)
+    max_orders_per_day: int = Field(default=20, ge=1)
+    min_position_inr: float = Field(default=100.0, ge=0)
+    max_bid_ask_spread_pct: float = Field(default=0.005, gt=0, le=1)
+    duplicate_order_seconds: int = Field(default=60, ge=0)
+    correlation_reduce: float = Field(default=0.70, gt=0, le=1)
+    correlation_reject: float = Field(default=0.85, gt=0, le=1)
+    correlation_window_days: int = Field(default=60, ge=2)
+    sector_map: dict[str, str] = Field(default_factory=dict)
+    halt_lock_path: str = "trading_halted.lock"
 
     @model_validator(mode="after")
     def validate_drawdown_thresholds(self):

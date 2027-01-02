@@ -69,8 +69,12 @@ def _aligned_volume(
 def create_raw_regime_features(
     data: pd.DataFrame,
     volume_data: pd.DataFrame | None = None,
+    *,
+    timeframe: str = "1d",
 ) -> pd.DataFrame:
     """Create raw causal features; an ETF can supply volume for an index proxy."""
+    if timeframe not in {"1d", "5m"}:
+        raise ValueError("REGIME_FEATURE_TIMEFRAME_INVALID")
     bars = validate_ohlcv(data)
     prices_and_volume = bars[
         ["open", "high", "low", "close", "volume"]
@@ -83,11 +87,19 @@ def create_raw_regime_features(
     volume = _aligned_volume(bars, volume_data)
     log_close = np.log(close)
     returns_1 = log_close.diff()
+    if timeframe == "5m":
+        session = pd.Series(timestamps.date, index=timestamps)
+        returns_1 = returns_1.mask(session.ne(session.shift()))
     volatility_5 = returns_1.rolling(5, min_periods=5).std(ddof=0)
     volatility_20 = returns_1.rolling(20, min_periods=20).std(ddof=0)
     volume_mean_50 = volume.rolling(50, min_periods=50).mean()
     volume_std_50 = volume.rolling(50, min_periods=50).std(ddof=0)
     volume_sma_10 = volume.rolling(10, min_periods=10).mean()
+    centered_periods = np.arange(10, dtype=float) - 4.5
+    volume_slope_10 = volume.rolling(10, min_periods=10).apply(
+        lambda values: np.dot(values, centered_periods) / 82.5,
+        raw=True,
+    ) / volume_sma_10.where(volume_sma_10 > 0)
     sma_50 = close.rolling(50, min_periods=50).mean()
     sma_200 = close.rolling(200, min_periods=200).mean()
     rsi_14 = rsi(close, 14)
@@ -97,8 +109,16 @@ def create_raw_regime_features(
     features = pd.DataFrame(
         {
             "log_return_1": returns_1,
-            "log_return_5": log_close.diff(5),
-            "log_return_20": log_close.diff(20),
+            "log_return_5": (
+                returns_1.rolling(5, min_periods=5).sum()
+                if timeframe == "5m"
+                else log_close.diff(5)
+            ),
+            "log_return_20": (
+                returns_1.rolling(20, min_periods=20).sum()
+                if timeframe == "5m"
+                else log_close.diff(20)
+            ),
             "realized_volatility_20": volatility_20,
             "volatility_ratio_5_20": (
                 volatility_5 / volatility_20.where(volatility_20 > 0)
@@ -107,7 +127,7 @@ def create_raw_regime_features(
                 (volume - volume_mean_50)
                 / volume_std_50.where(volume_std_50 > 0)
             ),
-            "volume_trend_10": volume_sma_10.pct_change(fill_method=None),
+            "volume_trend_10": volume_slope_10,
             "adx_14": adx_14,
             "sma_50_slope": sma_50.pct_change(fill_method=None),
             "rsi_14": rsi_14,
@@ -147,7 +167,13 @@ def create_regime_features(
     data: pd.DataFrame,
     volume_data: pd.DataFrame | None = None,
     window: int = 252,
+    *,
+    timeframe: str = "1d",
 ) -> pd.DataFrame:
     """Create the standardized, causal features consumed by the future HMM."""
-    raw_features = create_raw_regime_features(data, volume_data)
+    raw_features = create_raw_regime_features(
+        data,
+        volume_data,
+        timeframe=timeframe,
+    )
     return standardize_regime_features(raw_features, window=window)

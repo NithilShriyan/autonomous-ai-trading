@@ -1,4 +1,5 @@
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -15,6 +16,34 @@ REQUIRED_COLUMNS = [
 
 class MarketDataValidationError(ValueError):
     """Raised when market data is invalid."""
+
+
+def validate_nse_intraday_sessions(data: pd.DataFrame) -> dict:
+    """Reject out-of-session 5-minute bars and report observed session gaps."""
+    validated = validate_ohlcv(data)
+    local = validated["timestamp"].dt.tz_convert(ZoneInfo("Asia/Kolkata"))
+    minute_of_day = local.dt.hour * 60 + local.dt.minute
+    session_open = 9 * 60 + 15
+    session_close = 15 * 60 + 25
+    if (
+        local.dt.dayofweek.ge(5).any()
+        or minute_of_day.lt(session_open).any()
+        or minute_of_day.gt(session_close).any()
+        or ((minute_of_day - session_open) % 5 != 0).any()
+        or local.dt.second.ne(0).any()
+    ):
+        raise MarketDataValidationError("NSE_INTRADAY_BAR_OUTSIDE_SESSION")
+    sessions = int(local.dt.date.nunique())
+    expected = sessions * 75
+    observed = len(validated)
+    return {
+        "timezone": "Asia/Kolkata",
+        "session_count": sessions,
+        "bars_per_session": 75,
+        "observed_bars": observed,
+        "expected_bars": expected,
+        "missing_bars": max(0, expected - observed),
+    }
 
 
 def validate_ohlcv(data: pd.DataFrame) -> pd.DataFrame:

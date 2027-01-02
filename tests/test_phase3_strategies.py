@@ -103,3 +103,39 @@ def test_uncertain_regime_forces_half_size_and_leverage_one():
     assert signals[0].position_size_pct == 0.075
     assert signals[0].leverage == 1.0
     assert "[UNCERTAINTY - size halved]" in signals[0].reasoning
+
+
+def test_mid_volatility_allocation_uses_trend_target_and_records_caps():
+    settings = TradingSettings.model_validate(
+        {
+            "risk": {"max_single_position": 0.15},
+            "strategy": {
+                "mid_vol_allocation_trend": 0.95,
+                "mid_vol_allocation_no_trend": 0.60,
+            },
+        }
+    )
+    info = RegimeInfo(
+        regime_id=2,
+        regime_name="BULL",
+        expected_return=0.01,
+        expected_volatility=0.02,
+        recommended_strategy_type="MidVolCautiousStrategy",
+        max_leverage_allowed=1.0,
+        max_position_size_pct=0.60,
+        min_confidence_to_act=0.55,
+    )
+    orchestrator = StrategyOrchestrator(
+        settings,
+        [SMA50TrendStrategy()],
+        [info],
+    )
+    signals = orchestrator.generate_signals(
+        ["SBIN-EQ"],
+        {"SBIN-EQ": make_bars()},
+        regime_state(),
+    )
+
+    assert signals[0].metadata["raw_target_pct"] == 0.95
+    assert signals[0].metadata["capped_target_pct"] == 0.15
+    assert signals[0].position_size_pct == 0.15

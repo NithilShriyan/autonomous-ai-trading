@@ -62,15 +62,35 @@ for the account. The sample capital is only a placeholder, and the risk-free
 rate is unset until the current RBI 91-day T-bill yield is verified. HMM output
 does not authorize or influence live orders.
 
-Phase 3 provides offline SMA50 and EMA/RSI walk-forward allocation backtests:
+Phase 3 research runs read-only, walk-forward portfolio backtests for SMA50 and
+EMA/RSI. It evaluates completed bars and fills signals at the next bar's open:
 
 ```powershell
 py -3.12 main.py --backtest --symbols SBIN-EQ --start 2016-01-01 --end 2022-01-01 --product delivery --data-source synthetic --output-dir backtest_output
 ```
 
-Use `--data-source csv --csv <path>` for a reviewed CSV or `--data-source yahoo`
-for public historical data. Synthetic, public, and CSV reports are not broker-
-verified or approved for live trading.
+Use `--data-source angelone` to fetch chunked historical NSE candles using the
+read-only SmartAPI endpoints and Angel One credentials configured locally in
+`.env`. This path does not submit, modify, or cancel orders. `--data-source yahoo`
+uses public Yahoo Finance data. Use `--data-source csv --csv <file>` for
+one symbol, `--csv <directory>` for `<SYMBOL>.csv` files, or
+`--csv "<directory>\\{symbol}.csv"` for a template. `--proxy-csv` and
+`--volume-csv` optionally provide a separate market proxy and its traded-volume
+series; without a CSV proxy, the first symbol is explicitly reported as the
+proxy. All source series are timestamp-aligned before simulation.
+
+Reports include timestamped equity/trade records, raw and capped exposure
+history, regime/confidence attribution, buy-and-hold/SMA200/random-entry
+benchmarks, and crash/gap/misclassification stress scenarios. Multiple symbols
+use equal, segregated subaccounts so their combined exposure, per-trade risk,
+concurrency, drawdown, and daily-order limits are bounded; allocation is
+intentionally conservative. Strategy comparisons are descriptive only and do
+not auto-select a winner from its own evaluation window.
+
+Synthetic, public, and CSV data are not broker-verified. Angel One history was
+not validated against an account as part of these code changes. Backtest
+results are research estimates, not live-trading approval; live order placement
+and live-trading flags remain disabled.
 
 ## Docker Compose
 

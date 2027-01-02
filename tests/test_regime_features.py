@@ -82,6 +82,32 @@ def test_regime_features_reject_nonfinite_market_values():
         create_raw_regime_features(bars)
 
 
+def test_intraday_returns_do_not_treat_overnight_gap_as_five_minute_return():
+    timestamps = []
+    for day in (
+        pd.Timestamp("2024-01-02 09:15", tz="Asia/Kolkata"),
+        pd.Timestamp("2024-01-03 09:15", tz="Asia/Kolkata"),
+    ):
+        timestamps.extend(pd.date_range(day, periods=30, freq="5min"))
+    close = np.r_[np.linspace(100, 110, 30), np.linspace(200, 210, 30)]
+    bars = pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": close,
+            "high": close + 1,
+            "low": close - 1,
+            "close": close,
+            "volume": np.full(len(close), 1000),
+        }
+    )
+
+    features = create_raw_regime_features(bars, timeframe="5m")
+
+    assert np.isnan(features["log_return_1"].iloc[30])
+    assert np.isnan(features["log_return_5"].iloc[30:35]).all()
+    assert np.isfinite(features["log_return_5"].iloc[35])
+
+
 def test_standardizer_rejects_non_numeric_values():
     features = pd.DataFrame({"bad": ["not-a-number"] * 3})
 

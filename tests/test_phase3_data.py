@@ -34,3 +34,19 @@ def test_synthetic_provider_is_explicitly_synthetic_and_valid():
     assert np.isfinite(
         bars[["open", "high", "low", "close", "volume"]].to_numpy()
     ).all()
+
+
+def test_synthetic_intraday_bars_follow_nse_sessions_without_overnight_bars():
+    bars = generate_synthetic_ohlcv(
+        start=datetime(2025, 1, 6, tzinfo=timezone.utc),
+        end=datetime(2025, 1, 8, tzinfo=timezone.utc),
+        timeframe=Timeframe.MINUTE_5,
+    )
+    local = bars["timestamp"].dt.tz_convert("Asia/Kolkata")
+
+    assert local.dt.day_of_week.lt(5).all()
+    assert local.dt.time.min().hour == 9
+    assert local.dt.time.min().minute == 15
+    assert local.dt.time.max().hour == 15
+    assert local.dt.time.max().minute == 25
+    assert bars.groupby(local.dt.date).size().eq(75).all()

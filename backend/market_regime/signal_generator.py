@@ -66,17 +66,27 @@ class StrategyOrchestrator:
                 signal = strategy.generate_signal(symbol, bars, regime_state)
                 if signal is None:
                     continue
+                raw_target = info.max_position_size_pct
+                if info.recommended_strategy_type == "MidVolCautiousStrategy":
+                    raw_target = (
+                        self.settings.strategy.mid_vol_allocation_trend
+                        if signal.metadata.get("trend") is True
+                        else self.settings.strategy.mid_vol_allocation_no_trend
+                    )
                 size = min(
-                    info.max_position_size_pct,
+                    raw_target,
                     self.settings.risk.max_single_position,
                 )
                 leverage = min(
                     info.max_leverage_allowed,
                     self.settings.risk.max_leverage,
                 )
+                metadata = dict(signal.metadata)
+                metadata["raw_target_pct"] = raw_target
                 if uncertain:
                     size *= self.settings.strategy.uncertainty_size_mult
                     leverage = 1.0
+                metadata["capped_target_pct"] = float(size)
                 reasoning = signal.reasoning
                 if uncertain:
                     reasoning += " [UNCERTAINTY - size halved]"
@@ -86,6 +96,7 @@ class StrategyOrchestrator:
                         position_size_pct=float(size),
                         leverage=float(leverage),
                         reasoning=reasoning,
+                        metadata=metadata,
                     )
                 )
         return output

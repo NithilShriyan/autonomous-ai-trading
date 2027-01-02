@@ -83,7 +83,11 @@ class SMA50TrendStrategy(BaseStrategy):
             timestamp=timestamp,
             reasoning=reasoning,
             strategy_name=self.name,
-            metadata={"sma50": current_sma, "atr14": atr_value},
+            metadata={
+                "sma50": current_sma,
+                "atr14": atr_value,
+                "trend": direction == "LONG",
+            },
         )
 
 
@@ -154,5 +158,6 @@ class EMARSIStrategy(BaseStrategy):
                 "ema21": slow_now,
                 "rsi14": rsi_now,
                 "atr14": atr_value,
+                "trend": fast_now > slow_now,
             },
         )

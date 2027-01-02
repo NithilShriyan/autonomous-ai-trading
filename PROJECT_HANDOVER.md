@@ -81,10 +81,10 @@ Do not start Phase 4 in the same change.
 - No Azure resources have been deployed or validated.
 - Retained legacy database columns/tables may mention Upstox or paper trading; these
   remain only for stored-schema/data compatibility.
-- The HMM engine is not connected to strategy allocation, backtesting, the dashboard,
-  or the live worker. It does not place or authorize orders.
-- HMM training accepts prepared feature data; fetching, chunking, and preparing
-  historical broker data are not implemented in this phase.
+- The HMM engine is connected to offline strategy allocation and backtesting only. It
+  remains disconnected from the dashboard and live worker and does not authorize orders.
+- Read-only Angel One history is now fetched and prepared by the Phase 3 CLI when
+  credentials are configured. No authenticated account run has verified the integration.
 
 ## Phase 2 outcomes
 
@@ -119,25 +119,28 @@ Do not start Phase 4 in the same change.
 
 ## Phase 3 outcomes
 
-- Added independent SMA50 trend and EMA9/EMA21+RSI strategies with completed-bar signals.
-- Added HMM volatility-ranked allocation and a StrategyOrchestrator that caps position
-  size, uncertainty halves size and forces 1.0x leverage.
-- Added delivery and intraday walk-forward backtesting, next-session-open delivery fills,
-  0.05% slippage assumptions, and Indian buy/sell cost estimates.
-- Added CSV, synthetic, and optional Yahoo public OHLCV providers. The Angel One read-only
-  provider path is not yet wired into the offline CLI; no local credentials were found.
-- Reports separate verified and unverified sources and never mark CSV, public, or synthetic
-  data as broker-verified. Live flags and live order submission remain disabled.
-- Added a CLI and comparison report that independently records both strategy outcomes and
-  selects the walk-forward candidate by Sharpe, then return and drawdown.
+- The initial Phase 3 implementation added independent SMA50 and EMA/RSI strategies,
+  HMM-ranked allocations, a CLI, and basic providers. The audit found its backtest
+  execution, portfolio risk, data-source wiring, and reports incomplete; the earlier
+  "implemented" status must not be interpreted as an end-to-end trading approval.
+- Audit remediation now adds a segregated-subaccount portfolio simulation, next-bar
+  execution records, risk sizing and drawdown breakers, Angel One read-only historical
+  candle retrieval, per-symbol source alignment, session-aware intraday features, richer
+  metrics, benchmarks, and stress reports.
+- Strategy comparison is descriptive: the CLI no longer selects a winner from the same
+  walk-forward results used to evaluate it. An independent holdout and owner approval are
+  required before any strategy selection.
+- Synthetic, Yahoo, and CSV results remain unverified research. Angel One history is
+  implemented as read-only API access, but has not been authenticated or validated
+  against the owner's account. No live orders are placed or enabled.
 
 ## Phase 3 validation gate
 
-- Focused strategy, data, walk-forward, and CLI tests: **8 passed**.
-- Full Python test suite: **198 passed**.
-- Synthetic HMM walk-forwards and report CSV/JSON generation passed locally.
-- No public, Angel One, or uploaded real-market OHLCV was validated; do not treat
-  synthetic results as market performance or live-trading approval.
+- Initial Phase 3 baseline: focused tests **8 passed**, full Python suite **198 passed**.
+- Audit-remediation validation: full Python suite **209 passed**; `compileall` and
+  `git diff --check` passed. The run emitted upstream Starlette/httpx and
+  hmmlearn/NumPy deprecation warnings. These checks do not verify a signed-in Angel One
+  account, broker-sourced data, or live execution.
 
 ## Next phase
 

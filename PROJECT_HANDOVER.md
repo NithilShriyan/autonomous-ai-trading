@@ -157,7 +157,8 @@ Phase 4 implementation extends the independent `RiskManagementEngine` with the
 documented portfolio caps, daily/weekly/peak drawdown controls, spread and duplicate
 checks, correlation reductions, overnight gap sizing, sector limits, and tighten-only
 stops. `CircuitBreaker` now records trigger history and writes a peak-loss lock that
-requires explicit owner confirmation to clear.
+requires explicit owner confirmation to clear. The implementation commit is
+`efdd424`.
 
 Live mode remains `DISABLED`. Broker account/fill integration, quote feeds, and
 live order submission remain out of scope until later phases.
